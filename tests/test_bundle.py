@@ -144,6 +144,94 @@ class BundleTests(unittest.TestCase):
             del os.environ["BUNDLE_CHANNEL"]
             self.assertEqual(resolve(), bootstrap)
 
+    def test_restart_reuses_exact_verified_bundle(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            entries = self.files(files=["main.py", "modules/helper.py"])
+            entries.append((tarfile.TarInfo("modules/helper.py"), b"VALUE = 1\n"))
+            path = self.archive(root, entries)
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            target = root / "bundle"
+            extract(path, target, digest, "assistant")
+            original_inode = (target / "modules/helper.py").stat().st_ino
+            extract(path, target, digest, "assistant")
+            self.assertEqual((target / "modules/helper.py").read_bytes(), b"VALUE = 1\n")
+            self.assertEqual((target / "modules/helper.py").stat().st_ino, original_inode)
+
+    def test_restart_rejects_modified_tree_without_changing_it(self):
+        for change in ("content", "missing", "extra", "manifest"):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                path = self.archive(root, self.files())
+                digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                target = root / "bundle"
+                extract(path, target, digest)
+                main = target / "main.py"
+                if change == "content":
+                    main.chmod(0o644)
+                    main.write_bytes(main.read_bytes().replace(b"server", b"SERVER"))
+                elif change == "missing":
+                    main.unlink()
+                elif change == "extra":
+                    (target / "extra.py").write_text("extra")
+                else:
+                    manifest = target / "manifest.json"
+                    manifest.chmod(0o644)
+                    manifest.write_text("{}")
+                before = {p.name: p.read_bytes() for p in target.iterdir()}
+                with self.assertRaisesRegex(ValueError, "Existing bundle"):
+                    extract(path, target, digest)
+                self.assertEqual({p.name: p.read_bytes() for p in target.iterdir()}, before)
+
+    def test_restart_still_checks_archive_and_app_identity(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            path = self.archive(root, self.files())
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            target = root / "bundle"
+            extract(path, target, digest)
+            before = {p.name: p.read_bytes() for p in target.iterdir()}
+            for expected_hash, app in (("0" * 64, "assistant"), (digest, "other-app")):
+                with self.assertRaises(ValueError):
+                    extract(path, target, expected_hash, app)
+                self.assertEqual({p.name: p.read_bytes() for p in target.iterdir()}, before)
+            path = self.archive(root, self.files(runtimeVersion="unsupported"))
+            with self.assertRaises(ValueError):
+                extract(path, target, hashlib.sha256(path.read_bytes()).hexdigest())
+            self.assertEqual({p.name: p.read_bytes() for p in target.iterdir()}, before)
+
+    def test_restart_rejects_retained_symlinks(self):
+        for link_kind in ("root", "file", "directory", "dangling"):
+            with self.subTest(link_kind=link_kind), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                entries = self.files(files=["main.py", "modules/helper.py"])
+                entries.append((tarfile.TarInfo("modules/helper.py"), b"VALUE = 1\n"))
+                path = self.archive(root, entries)
+                digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                target = root / "bundle"
+                extract(path, target, digest)
+                if link_kind == "root":
+                    external = root / "external"
+                    target.rename(external)
+                    target.symlink_to(external, target_is_directory=True)
+                    sentinel = external / "main.py"
+                elif link_kind == "directory":
+                    external = root / "external"
+                    (target / "modules").rename(external)
+                    (target / "modules").symlink_to(external, target_is_directory=True)
+                    sentinel = external / "helper.py"
+                else:
+                    external = root / "external.py"
+                    (target / "main.py").rename(external)
+                    (target / "main.py").symlink_to(
+                        root / "missing.py" if link_kind == "dangling" else external
+                    )
+                    sentinel = external
+                before = sentinel.read_bytes()
+                with self.assertRaisesRegex(ValueError, "Existing bundle"):
+                    extract(path, target, digest)
+                self.assertEqual(sentinel.read_bytes(), before)
+
     def test_hash_checked_before_parsing_and_unsafe_members_rejected(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
