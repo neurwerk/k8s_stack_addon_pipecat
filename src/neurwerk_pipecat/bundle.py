@@ -40,15 +40,37 @@ def extract(
                     raise ValueError("Decompressed archive limit exceeded")
                 output.write(chunk)
         target.parent.mkdir(parents=True, exist_ok=True)
-        if target.exists() and any(target.iterdir()):
-            raise ValueError("Target must be empty")
         with TemporaryDirectory(dir=target.parent, prefix=".bundle-") as staging:
             staged = Path(staging) / "verified"
             staged.mkdir()
             extract_tar(raw, staged)
             validate_manifest(staged, expected_app)
+            # emptyDir survives container restarts: reuse only the exact verified tree.
+            if target.is_symlink() or (
+                target.exists() and (not target.is_dir() or any(target.iterdir()))
+            ):
+                if not matching_bundle(staged, target):
+                    raise ValueError("Existing bundle does not match verified archive")
+                return
             # Publish only a fully validated bundle, on the destination filesystem.
             staged.replace(target)
+
+
+def matching_bundle(verified: Path, target: Path) -> bool:
+    if target.is_symlink() or not target.is_dir():
+        return False
+    expected = {path.relative_to(verified) for path in verified.rglob("*")}
+    if expected != {path.relative_to(target) for path in target.rglob("*")}:
+        return False
+    for relative in expected:
+        source, retained = verified / relative, target / relative
+        if retained.is_symlink() or source.is_dir() != retained.is_dir():
+            return False
+        if source.is_file() and (
+            not retained.is_file() or source.read_bytes() != retained.read_bytes()
+        ):
+            return False
+    return True
 
 
 def extract_tar(archive: Path, target: Path) -> None:
