@@ -3,7 +3,7 @@ registrationOnly: false
 identityOnly: false
 pipecat:
   enabled: false
-  image: ghcr.io/neurwerk/k8s-stack-addon-pipecat:0.2.3@sha256:0c7d7bcb823ab3084faaf9e825d269a18cdff04f617bcb82c09b9dae3f9e995a
+  image: ghcr.io/neurwerk/k8s-stack-addon-pipecat:0.2.4@sha256:5decf00317569238110e88a52d62addd702cf2950671ccd82cff4ab0cb042093
   bots: []
   turn:
     enabled: false

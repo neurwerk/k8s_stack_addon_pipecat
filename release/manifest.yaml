@@ -3,8 +3,8 @@ kind: AddonRelease
 metadata:
   name: pipecat
 spec:
-  version: 0.2.8
-  # Runtime 0.2.3 and tooling 0.2.5 publication and anonymous linux/amd64 pulls verified.
+  version: 0.2.9
+  # Runtime 0.2.4 and tooling 0.2.5 publication and anonymous linux/amd64 pulls verified.
   status: ready
   sourceName: pipecat-addon
   configurationKey: pipecat
@@ -60,7 +60,7 @@ spec:
       image: ghcr.io/neurwerk/k8s-stack-addon-pipecat-tooling:0.2.5@sha256:151c359d8f178bf5a8856ca5dbc507190a4a4370200ea7a70e15a7657824ef76
     - id: runtime
       role: native
-      image: ghcr.io/neurwerk/k8s-stack-addon-pipecat:0.2.3@sha256:0c7d7bcb823ab3084faaf9e825d269a18cdff04f617bcb82c09b9dae3f9e995a
+      image: ghcr.io/neurwerk/k8s-stack-addon-pipecat:0.2.4@sha256:5decf00317569238110e88a52d62addd702cf2950671ccd82cff4ab0cb042093
     - id: coturn
       role: native
       image: coturn/coturn:4.7.0@sha256:a00afb5b4890de4df22bbe70379c6b316685dffee297d53cac1271dcb91fab93
