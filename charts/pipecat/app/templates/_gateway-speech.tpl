@@ -3,7 +3,8 @@
 {{- $authority := regexFind `^[^/]+` (trimPrefix $prefix .url) -}}
 {{- $label := `[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?` -}}
 {{- $pattern := printf `^%s(\.%s)*\.?(:[1-9][0-9]{0,4})?$` $label $label -}}
-{{- if or (not (hasPrefix $prefix .url)) (regexMatch `[\x00-\x20\x7f\\?#]` .url) (not (regexMatch $pattern $authority)) -}}
+{{- $ipv6Worker := and .worker (regexMatch `^\[[0-9a-fA-F.]*:[0-9a-fA-F:.]+\](:[1-9][0-9]{0,4})?$` $authority) -}}
+{{- if or (not (hasPrefix $prefix .url)) (regexMatch `[\x00-\x20\x7f\\?#]` .url) (not (or $ipv6Worker (regexMatch $pattern $authority))) -}}
 {{- fail (printf "Expected an unambiguous %s URL authority" (upper .scheme)) -}}
 {{- end -}}
 {{- $port := ternary 80 443 (eq .scheme "http") -}}
@@ -29,6 +30,15 @@
 {{- $ref := $stt.secretRef | default dict }}
 {{- $managedKey := hasPrefix "pipecat-stt-" (get $ref "name") }}
 {{- if and $managedKey (not .selected) }}{{ fail "Managed STT requires the owning bot's key, gateway URL and model" }}{{ end }}
+{{- if and $ref (not $managedKey) }}
+{{- if $stt.gateway }}{{ fail "Gateway STT forbids a direct-worker key" }}{{ end }}
+{{- range $gatewayURL := compact (list .origin $bot.gatewayBaseUrl) }}
+{{- $authority := include "pipecat.app.gatewayAuthority" (dict "scheme" "https" "url" $gatewayURL) }}
+{{- $url := $stt.baseUrl | default "" }}
+{{- $scheme := ternary "http" "https" (hasPrefix "http://" $url) }}
+{{- if eq $authority (include "pipecat.app.gatewayAuthority" (dict "scheme" $scheme "url" $url "worker" true)) }}{{ fail "Gateway STT forbids a direct-worker key" }}{{ end }}
+{{- end }}
+{{- end }}
 {{- if .selected }}
 {{- $origin := .origin | default "" }}
 {{- $authority := include "pipecat.app.gatewayAuthority" (dict "scheme" "https" "url" $origin) }}
@@ -36,18 +46,14 @@
 {{- if $stt }}
 {{- $url := $stt.baseUrl | default "" }}
 {{- $scheme := ternary "http" "https" (and (not (or $managedKey $stt.gateway)) (hasPrefix "http://" $url)) }}
-{{- $endpointAuthority := include "pipecat.app.gatewayAuthority" (dict "scheme" $scheme "url" $url) }}
+{{- $endpointAuthority := include "pipecat.app.gatewayAuthority" (dict "scheme" $scheme "url" $url "worker" (not (or $managedKey $stt.gateway))) }}
 {{- $native := and (eq $authority $endpointAuthority) (eq (trimSuffix "/" (regexReplaceAll `^https://[^/]+` $url "")) "/self-hosted/api/v1") }}
 {{- if $managedKey }}
 {{- if or (ne $ref.name (printf "pipecat-stt-%s-key" $bot.id)) (ne $ref.key "apiKey") (not $native) (ne $stt.model "self-hosted/stt-general") }}{{ fail "Managed STT requires the owning bot's key, gateway URL and model" }}{{ end }}
-{{- else if and $ref (or $stt.gateway (eq $authority $endpointAuthority)) }}
-{{- fail "Gateway STT forbids a direct-worker key" }}
 {{- else if and $stt.gateway (not $native) }}
 {{- fail "Gateway STT requires the configured native HTTPS endpoint" }}
 {{- end }}
 {{- end }}
-{{- else if and $stt.gateway $ref }}
-{{- fail "Gateway STT forbids a direct-worker key" }}
 {{- end }}
 {{- end -}}
 

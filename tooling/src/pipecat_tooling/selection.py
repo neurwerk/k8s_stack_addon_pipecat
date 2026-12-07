@@ -130,6 +130,11 @@ def select_pipecat(product: object) -> PipecatSelection:
     if not isinstance(rows, list) or len(rows) > 32:
         raise SelectionError("Invalid Pipecat bot catalog")
     dictation = _dictation_bots(product, managed)
+    deliveries = product.get("secretDeliveries", [])
+    if not isinstance(deliveries, list):
+        raise SelectionError("Invalid generic Secret deliveries")
+    for delivery in deliveries:
+        _reject_dictation_secret(_secret_name(delivery))
     identities: set[str] = set()
     slugs: set[str] = set()
     bots: list[PipecatBot] = []
@@ -246,8 +251,11 @@ def _speech_address(value: object, *, https_only: bool) -> tuple[str, str]:
         port = url.port
     except ValueError:
         raise SelectionError(error) from None
+    ipv6_worker = not https_only and re.fullmatch(
+        r"\[[0-9a-fA-F:.]+\](?::[1-9][0-9]{0,4})?", url.netloc
+    )
     if (
-        not _GATEWAY_AUTHORITY.fullmatch(url.netloc)
+        not (_GATEWAY_AUTHORITY.fullmatch(url.netloc) or ipv6_worker)
         or not url.hostname
         or (https_only and url.scheme != "https")
     ):
@@ -275,16 +283,25 @@ def _validate_dictation_binding(
     stt = _settings(row, "stt")
     ref = stt.get("secretRef")
     managed_key = _is_dictation_secret(_secret_name(ref))
-    if not (selected or managed_key):
-        return
-    if not selected:
+    if managed_key and not selected:
         raise SelectionError("Managed STT requires the owning bot's key, gateway URL and model")
+    gateway = stt.get("gateway") is True
+    if ref and not managed_key:
+        if gateway:
+            raise SelectionError("Gateway STT forbids a direct-worker key")
+        for gateway_url in (product.get("gatewayOrigin"), row.get("gatewayBaseUrl")):
+            if gateway_url:
+                authority, _ = _speech_address(gateway_url, https_only=True)
+                worker, _ = _speech_address(stt.get("baseUrl"), https_only=False)
+                if worker == authority:
+                    raise SelectionError("Gateway STT forbids a direct-worker key")
+    if not selected:
+        return
     origin, origin_path = _speech_address(product.get("gatewayOrigin"), https_only=True)
     if origin_path not in ("", "/"):
         raise SelectionError("Expected an unambiguous HTTPS gateway origin")
     if not stt:
         return
-    gateway = stt.get("gateway") is True
     endpoint, path = _speech_address(stt.get("baseUrl"), https_only=managed_key or gateway)
     if managed_key:
         if (
@@ -294,8 +311,6 @@ def _validate_dictation_binding(
             or stt.get("model") != _DICTATION_MODEL
         ):
             raise SelectionError("Managed STT requires the owning bot's key, gateway URL and model")
-    elif ref and (gateway or origin == endpoint):
-        raise SelectionError("Gateway STT forbids a direct-worker key")
     elif gateway and (origin != endpoint or path.removesuffix("/") != _NATIVE_SPEECH_PATH):
         raise SelectionError("Gateway STT requires the configured native HTTPS endpoint")
 

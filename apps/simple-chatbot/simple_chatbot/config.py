@@ -13,7 +13,8 @@ from simple_chatbot.turn import temporary_credentials
 
 NATIVE_SPEECH_PATH = "/self-hosted/api/v1"
 GATEWAY_DIARIZATION_PATH = NATIVE_SPEECH_PATH + "/audio/diarization/stream"
-HTTPS_AUTHORITY = re.compile(r"[a-zA-Z0-9.-]+(?::[1-9][0-9]{0,4})?")
+DNS_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+HTTPS_AUTHORITY = re.compile(rf"{DNS_LABEL}(?:\.{DNS_LABEL})*\.?(?::[1-9][0-9]{{0,4}})?")
 
 
 def gateway_authority(value: str, *, scheme: Literal["https", "wss"] = "https") -> str:
@@ -22,12 +23,13 @@ def gateway_authority(value: str, *, scheme: Literal["https", "wss"] = "https") 
     url = urlsplit(value)
     if (
         not value.startswith(f"{scheme}://")
+        or not url.hostname
         or not HTTPS_AUTHORITY.fullmatch(url.netloc)
         or re.search(r"[\x00-\x20\x7f\\?#]", value)
     ):
         raise ValueError(f"Expected an unambiguous {scheme.upper()} gateway URL")
     # Accessing port also rejects values above 65535. HTTPS and WSS default to 443.
-    return f"{url.hostname}:{url.port or 443}"
+    return f"{url.hostname.removesuffix('.')}:{url.port or 443}"
 
 
 class ConversationOptions(BaseModel):

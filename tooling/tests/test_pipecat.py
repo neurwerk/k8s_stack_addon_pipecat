@@ -95,7 +95,10 @@ PRODUCT: dict[str, Any] = {
                 "model:example-model:invoke",
                 "provider:example:global-use",
             ],
-            "stt": {"secretRef": {"name": "pipecat-bot-voice-bot", "key": "sttApiKey"}},
+            "stt": {
+                "baseUrl": "https://worker.example.com/v1",
+                "secretRef": {"name": "pipecat-bot-voice-bot", "key": "sttApiKey"},
+            },
         },
         {"id": "protected-bot", "anonymous": False, "sessionsEnabled": False},
     ],
@@ -212,6 +215,20 @@ def test_dictation_selection_binds_only_its_generated_stt_key() -> None:
     bot["stt"] = valid
     del product["sttDictation"]
     with pytest.raises(SelectionError, match="owning bot's key, gateway URL and model"):
+        select_pipecat(product)
+    bot["stt"] = {"baseUrl": "https://gateway.example.com./v1", "secretRef": worker}
+    with pytest.raises(SelectionError, match="forbids a direct-worker key"):
+        select_pipecat(product)
+    bot["stt"]["baseUrl"] = "https://worker.example.com/v1"
+    assert select_pipecat(product).bots[1].speech == ("sttApiKey",)
+    bot["stt"]["baseUrl"] = "https://[fd00::10]:8443/v1"
+    assert select_pipecat(product).bots[1].speech == ("sttApiKey",)
+
+
+def test_generic_delivery_cannot_claim_a_dictation_secret() -> None:
+    product = deepcopy(PRODUCT)
+    product["secretDeliveries"] = [{"name": "pipecat-stt-unselected-example"}]
+    with pytest.raises(SelectionError, match="Managed STT Secrets are reserved"):
         select_pipecat(product)
 
 

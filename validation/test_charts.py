@@ -109,6 +109,20 @@ class DeploymentBehaviorTests(unittest.TestCase):
         stt.update(valid)
         del product["sttDictation"]
         self.render("app", error="owning bot's key, gateway URL and model")
+        stt.update(secretRef=worker, baseUrl="https://gateway.example.com./v1")
+        self.render("app", error="Gateway STT forbids a direct-worker key")
+        stt["baseUrl"] = "https://worker.example.com/v1"
+        assert_stt_credentials(worker)
+        stt["baseUrl"] = "https://[fd00::10]:8443/v1"
+        assert_stt_credentials(worker)
+
+    def test_generic_delivery_cannot_claim_a_dictation_secret(self):
+        self.values["pipecat"]["secretDeliveries"] = [{
+            "name": "pipecat-stt-unselected-example",
+            "storeName": "example",
+            "fields": [{"key": "apiKey", "path": "external/test", "property": "key"}],
+        }]
+        self.render("shared", error="Managed STT Secrets are reserved")
 
     def test_dictation_secret_names_are_reserved_in_other_credential_slots(self):
         ref = {"name": "pipecat-stt-example-key", "key": "apiKey"}
@@ -131,6 +145,7 @@ class DeploymentBehaviorTests(unittest.TestCase):
                 self.render("app", values, error="Managed STT Secrets are reserved")
 
     def test_gateway_speech_renders_without_direct_credentials(self):
+        self.values["pipecat"]["gatewayOrigin"] = "https://gateway.example.com."
         bot = self.values["pipecat"]["bots"][0]
         for kind in ("stt", "tts"):
             bot[kind].update(gateway=True, baseUrl="https://gateway.example.com/self-hosted/api/v1")
