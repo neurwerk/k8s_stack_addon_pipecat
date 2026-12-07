@@ -3,9 +3,9 @@ kind: AddonRelease
 metadata:
   name: pipecat
 spec:
-  version: 0.2.10
-  # Runtime 0.2.4 and tooling 0.2.5 publication and anonymous linux/amd64 pulls verified.
-  status: ready
+  version: 0.2.11
+  # Installable after the matching Pipecat Tooling 0.2.6 image is verified and pinned.
+  status: staged
   sourceName: pipecat-addon
   configurationKey: pipecat
   prerequisites:
@@ -139,7 +139,15 @@ spec:
     handover: []
   instanceRecipes:
     - id: bot
-      features: {runtime: false, gateway: false, stt: false, tts: false, diarization: false}
+      features: {runtime: false, gateway: false, stt: false, tts: false, diarization: false, stt-dictation: false}
+      identities:
+        - id: stt-dictation
+          mode: service
+          clientId: pipecat-stt-{instance}
+          secret: {record: stt-dictation-oidc, field: clientSecret}
+          audiences: [agentgateway]
+          gatewayPermissions: [llm:invoke, 'model:self-hosted/stt-general:invoke']
+          when: stt-dictation
       setup:
         records:
           - id: runtime
@@ -175,6 +183,27 @@ spec:
               gatewayApiKeySha256:
                 sha256: {record: runtime, field: gatewayApiKey}
                 validation: {format: sha256, minLength: 64, maxLength: 64}
+          - id: stt-dictation-key
+            path: addons/pipecat/stt-dictation/{instance}/key
+            when: stt-dictation
+            fields:
+              apiKey:
+                generate: {encoding: base64url, bytes: 32}
+                validation: {format: base64url, minLength: 43, maxLength: 43}
+          - id: stt-dictation-oidc
+            path: addons/pipecat/stt-dictation/{instance}/oidc
+            when: stt-dictation
+            fields:
+              clientSecret:
+                generate: {encoding: base64url, bytes: 32}
+                validation: {format: base64url, minLength: 43, maxLength: 43}
+          - id: stt-dictation-verifier
+            path: addons/pipecat/stt-dictation/{instance}/verifier
+            when: stt-dictation
+            fields:
+              apiKeySha256:
+                sha256: {record: stt-dictation-key, field: apiKey}
+                validation: {format: sha256, minLength: 64, maxLength: 64}
         inputGroups:
           - id: speech
             fields:
@@ -188,17 +217,17 @@ spec:
             namespace: pipecat
             serviceAccount: pipecat-external-secrets
             audience: openbao
-            records: [runtime]
+            records: [runtime, stt-dictation-key]
           - role: auth-keycloak
             namespace: auth-keycloak
             serviceAccount: auth-keycloak-external-secrets
             audience: openbao
-            records: [machine]
+            records: [machine, stt-dictation-oidc]
           - role: auth-keycloak-api-key-bridge
             namespace: auth-keycloak-api-key-bridge
             serviceAccount: auth-keycloak-api-key-bridge-external-secrets
             audience: openbao
-            records: [verifier]
+            records: [verifier, stt-dictation-verifier]
         deliveries:
           - namespace: pipecat
             name: pipecat-bot-{instance}
@@ -217,4 +246,22 @@ spec:
             targetSecret: pipecat-bot-{instance}-verifier
             records: [verifier]
             when: gateway
+          - namespace: pipecat
+            name: pipecat-stt-{instance}-key
+            secretStore: pipecat-openbao-secret-store
+            targetSecret: pipecat-stt-{instance}-key
+            records: [stt-dictation-key]
+            when: stt-dictation
+          - namespace: auth-keycloak
+            name: pipecat-stt-{instance}-oidc
+            secretStore: auth-keycloak-openbao-secret-store
+            targetSecret: pipecat-stt-{instance}-oidc
+            records: [stt-dictation-oidc]
+            when: stt-dictation
+          - namespace: auth-keycloak-api-key-bridge
+            name: pipecat-stt-{instance}-verifier
+            secretStore: auth-keycloak-api-key-bridge-openbao-secret-store
+            targetSecret: pipecat-stt-{instance}-verifier
+            records: [stt-dictation-verifier]
+            when: stt-dictation
         handover: []

@@ -95,7 +95,10 @@ PRODUCT: dict[str, Any] = {
                 "model:example-model:invoke",
                 "provider:example:global-use",
             ],
-            "stt": {"secretRef": {"name": "pipecat-bot-voice-bot", "key": "sttApiKey"}},
+            "stt": {
+                "baseUrl": "https://worker.example.com/v1",
+                "secretRef": {"name": "pipecat-bot-voice-bot", "key": "sttApiKey"},
+            },
         },
         {"id": "protected-bot", "anonymous": False, "sessionsEnabled": False},
     ],
@@ -149,6 +152,102 @@ def test_provider_grants_reject_legacy_roles_even_when_approved(provider_role: s
             select_pipecat(product)
     else:
         assert select_pipecat(product).bots[0].gateway
+
+
+def test_dictation_selection_binds_only_its_generated_stt_key() -> None:
+    product = deepcopy(PRODUCT)
+    product.update(sttDictation=["protected-bot"], gatewayOrigin="https://gateway.example.com")
+    product["machineIdentityApprovals"]["protected-bot"] = {
+        "clientId": "pipecat-stt-protected-bot",
+        "realmRoles": [],
+        "gatewayPermissions": ["llm:invoke", "model:self-hosted/stt-general:invoke"],
+        "audiences": ["agentgateway"],
+    }
+    worker = {"name": "pipecat-bot-protected-bot", "key": "sttApiKey"}
+    caller = {"name": "pipecat-stt-protected-bot-key", "key": "apiKey"}
+    native_url = "https://GATEWAY.example.com:443/self-hosted/api/v1/"
+    bot = product["bots"][1]
+    bot["stt"] = {
+        "baseUrl": "http://worker.example.com/v1",
+        "model": "whisper",
+        "secretRef": worker,
+    }
+    assert select_pipecat(product).bots[1].speech == ("sttApiKey",)
+
+    for endpoint in (
+        native_url,
+        "https://GATEWAY.example.com./unrelated/v1",
+        "http://gateway.example.com:443/v1",
+    ):
+        bot["stt"]["baseUrl"] = endpoint
+        with pytest.raises(SelectionError, match="forbids a direct-worker key"):
+            select_pipecat(product)
+    bot["stt"]["baseUrl"] = "https://gateway.example.com:0443/unrelated/v1"
+    with pytest.raises(SelectionError, match="unambiguous STT URL authority"):
+        select_pipecat(product)
+    bot["stt"]["baseUrl"] = "http://worker.example.com:8000/v1"
+    product["gatewayOrigin"] = "https://gateway.example.com:0443"
+    with pytest.raises(SelectionError, match="unambiguous STT URL authority"):
+        select_pipecat(product)
+    product["gatewayOrigin"] = "https://gateway.example.com"
+    assert select_pipecat(product).bots[1].speech == ("sttApiKey",)
+
+    bot["stt"].update(baseUrl=native_url, model="self-hosted/stt-general", secretRef=caller)
+    for gateway in (False, True):
+        bot["stt"]["gateway"] = gateway
+        assert select_pipecat(product).bots[1].speech == ()
+    del bot["stt"]["secretRef"]
+    assert select_pipecat(product).bots[1].speech == ()
+
+    valid = {"baseUrl": native_url, "model": "self-hosted/stt-general", "secretRef": caller}
+    for change in (
+        {"secretRef": {"name": "pipecat-stt-sibling-key", "key": "apiKey"}},
+        {"secretRef": {**caller, "key": "sttApiKey"}},
+        {"secretRef": {"name": "pipecat-stt-protected-bot-verifier", "key": "apiKeySha256"}},
+        {"secretRef": {"name": "pipecat-stt-protected-bot-oidc", "key": "clientSecret"}},
+        {"baseUrl": "https://gateway.example.com:8443/self-hosted/api/v1"},
+        {"baseUrl": "https://gateway.example.com/v1"},
+        {"model": "whisper"},
+    ):
+        bot["stt"] = valid | change
+        with pytest.raises(SelectionError, match="owning bot's key, gateway URL and model"):
+            select_pipecat(product)
+    bot["stt"] = valid
+    del product["sttDictation"]
+    with pytest.raises(SelectionError, match="owning bot's key, gateway URL and model"):
+        select_pipecat(product)
+    bot["stt"] = {"baseUrl": "https://gateway.example.com./v1", "secretRef": worker}
+    with pytest.raises(SelectionError, match="forbids a direct-worker key"):
+        select_pipecat(product)
+    bot["stt"]["baseUrl"] = "https://worker.example.com/v1"
+    assert select_pipecat(product).bots[1].speech == ("sttApiKey",)
+    bot["stt"]["baseUrl"] = "https://[fd00::10]:8443/v1"
+    assert select_pipecat(product).bots[1].speech == ("sttApiKey",)
+
+
+def test_generic_delivery_cannot_claim_a_dictation_secret() -> None:
+    product = deepcopy(PRODUCT)
+    product["secretDeliveries"] = [{"name": "pipecat-stt-unselected-example"}]
+    with pytest.raises(SelectionError, match="Managed STT Secrets are reserved"):
+        select_pipecat(product)
+
+
+@pytest.mark.parametrize(
+    "slot",
+    ["gatewaySecretRef", "iceSecretRef", "browserIceSecretRef", "tts", "diarization", "script"],
+)
+def test_dictation_secret_names_are_reserved_even_without_opt_in(slot: str) -> None:
+    product = deepcopy(PRODUCT)
+    ref = {"name": "pipecat-stt-protected-bot-key", "key": "apiKey"}
+    if slot in ("tts", "diarization"):
+        value = {"secretRef": ref}
+    elif slot == "script":
+        value = {"secretName": ref["name"]}
+    else:
+        value = ref
+    product["bots"][0][slot] = value
+    with pytest.raises(SelectionError, match="Managed STT Secrets are reserved"):
+        select_pipecat(product)
 
 
 def test_selection_matches_chart_refs_and_does_not_import_external_secrets() -> None:

@@ -95,7 +95,7 @@ class SpeechSettingsTests(unittest.TestCase):
         for origin_port, endpoint_port in ((":443", ""), ("", ":443")):
             with self.subTest(origin_port=origin_port, endpoint_port=endpoint_port):
                 config["gateway_origin"] = f"https://gateway.example.com{origin_port}/"
-                authority = f"GATEWAY.example.com{endpoint_port}"
+                authority = f"GATEWAY.example.com.{endpoint_port}"
                 for kind in ("stt", "tts"):
                     config[kind].update(
                         gateway=True, base_url=f"https://{authority}/self-hosted/api/v1/"

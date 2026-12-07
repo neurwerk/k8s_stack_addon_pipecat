@@ -1,16 +1,25 @@
 {{- if and .Values.pipecat.enabled .Values.machineIdentitiesOnly }}
 {{- range .Values.pipecat.bots }}
-{{- if eq (include "pipecat.managedBot" (dict "product" $.Values.pipecat "bot" .)) "true" }}
+{{- $dictation := has .id ($.Values.pipecat.sttDictation | default list) }}
+{{- if and $dictation (or .anonymous (not (get ($.Values.pipecat.secretSync | default dict) "enabled"))) }}{{ fail "Managed STT dictation requires a protected bot and secret delivery" }}{{ end }}
+{{- if or $dictation (eq (include "pipecat.managedBot" (dict "product" $.Values.pipecat "bot" .)) "true") }}
 {{- if ne $.Release.Namespace "auth-keycloak" }}{{ fail "Machine provisioning must run in auth-keycloak" }}{{ end }}
 {{- $name := printf "pipecat-bot-%s" .id }}
 {{- $roles := .gatewayPermissions }}
+{{- if $dictation }}
+{{- $name = printf "pipecat-stt-%s" .id }}
+{{- $roles = list "llm:invoke" "model:self-hosted/stt-general:invoke" }}
+{{- else }}
 {{- $model := required "Managed identity preparation requires the canonical modelId, even with sessions disabled" .modelId }}
-{{- $approval := get $.Values.pipecat.machineIdentityApprovals .id | default dict }}
-{{- if or (ne (get $approval "clientId") $name) (ne (toJson ($roles | sortAlpha)) (toJson ((get $approval "gatewayPermissions" | default list) | sortAlpha))) (not (empty (get $approval "realmRoles"))) (ne (toJson (get $approval "audiences")) (toJson (list "agentgateway"))) }}{{ fail "Managed bot identity requires an exact trusted machineIdentityApprovals object" }}{{ end }}
-{{- if ne $.Values.authKeycloak.agentgatewayClientId "agentgateway" }}{{ fail "Scoped service clients require the canonical agentgateway audience" }}{{ end }}
 {{- if or (ne (len $roles) (len ($roles | uniq))) (not (has "llm:invoke" $roles)) (not (has (printf "model:%s:invoke" $model) $roles)) }}{{ fail "Managed bot roles require unique llm and canonical model invocation grants" }}{{ end }}
 {{- range $roles }}
 {{- if not (or (eq . "llm:invoke") (eq . (printf "model:%s:invoke" $model)) (regexMatch `^provider:[a-z0-9][a-z0-9-]{0,47}:global-use$` .)) }}{{ fail "Managed bots may invoke only their canonical model and explicitly approved providers" }}{{ end }}
+{{- end }}
+{{- end }}
+{{- $approval := get $.Values.pipecat.machineIdentityApprovals .id | default dict }}
+{{- if or (ne (get $approval "clientId") $name) (ne (toJson ($roles | sortAlpha)) (toJson ((get $approval "gatewayPermissions" | default list) | sortAlpha))) (not (empty (get $approval "realmRoles"))) (ne (toJson (get $approval "audiences")) (toJson (list "agentgateway"))) }}{{ fail "Managed bot identity requires an exact trusted machineIdentityApprovals object" }}{{ end }}
+{{- if ne $.Values.authKeycloak.agentgatewayClientId "agentgateway" }}{{ fail "Scoped service clients require the canonical agentgateway audience" }}{{ end }}
+{{- range $roles }}
 {{- if not (has . $.Values.authKeycloak.agentgatewayClientRoles) }}{{ fail "Managed bot permission is absent from the approved AgentGateway role catalog" }}{{ end }}
 {{- end }}
 ---
