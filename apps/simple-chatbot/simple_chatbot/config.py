@@ -13,6 +13,21 @@ from simple_chatbot.turn import temporary_credentials
 
 NATIVE_SPEECH_PATH = "/self-hosted/api/v1"
 GATEWAY_DIARIZATION_PATH = NATIVE_SPEECH_PATH + "/audio/diarization/stream"
+HTTPS_AUTHORITY = re.compile(r"[a-zA-Z0-9.-]+(?::[1-9][0-9]{0,4})?")
+
+
+def gateway_authority(value: str) -> str:
+    # Native AgentGateway ingress uses a DNS hostname. Keep its authority grammar
+    # in sync with the chart's render-time check.
+    url = urlsplit(value)
+    if (
+        not value.startswith("https://")
+        or not HTTPS_AUTHORITY.fullmatch(url.netloc)
+        or re.search(r"[\x00-\x20\x7f\\?#]", value)
+    ):
+        raise ValueError("Expected an unambiguous HTTPS gateway URL")
+    # Accessing port also rejects values above 65535. Omitted HTTPS ports mean 443.
+    return f"{url.hostname}:{url.port or 443}"
 
 
 class ConversationOptions(BaseModel):
@@ -155,7 +170,14 @@ class Settings(BaseModel):
                 or path == "/v1"
             ):
                 raise ValueError("Expected a bound gateway HTTPS API base URL")
-        native_speech_url = self.gateway_origin.rstrip("/") + NATIVE_SPEECH_PATH
+        if any(service and service.gateway for service in (self.stt, self.tts, self.diarization)):
+            if self.anonymous or not self.gateway_origin:
+                raise ValueError("Gateway speech requires a protected bot and gateway origin")
+            authority = gateway_authority(self.gateway_origin)
+            if self.gateway_base_url and gateway_authority(self.gateway_base_url) != authority:
+                raise ValueError("The chat base URL must use the same origin as gateway speech")
+
+        native_speech_url = self.gateway_origin.removesuffix("/") + NATIVE_SPEECH_PATH
         for speech in (self.stt, self.tts):
             if speech is None:
                 continue
@@ -163,20 +185,13 @@ class Settings(BaseModel):
             if url.scheme not in ("https", "http") or not url.hostname or url.username:
                 raise ValueError("Invalid speech API URL")
             if speech.gateway and (
-                self.anonymous
-                or not self.gateway_origin
-                or speech.key is not None
-                or speech.base_url.rstrip("/") != native_speech_url
+                speech.key is not None or speech.base_url.removesuffix("/") != native_speech_url
             ):
-                raise ValueError("Gateway speech requires a protected bot and native HTTPS")
+                raise ValueError("Gateway speech requires the configured native HTTPS endpoint")
         if self.diarization and self.diarization.gateway:
-            gateway_authority = urlsplit(self.gateway_origin).netloc
-            if (
-                self.anonymous
-                or not gateway_authority
-                or self.diarization.url != f"wss://{gateway_authority}{GATEWAY_DIARIZATION_PATH}"
-            ):
-                raise ValueError("Gateway diarization requires a protected bot and native WSS")
+            authority = urlsplit(self.gateway_origin).netloc
+            if self.diarization.url != f"wss://{authority}{GATEWAY_DIARIZATION_PATH}":
+                raise ValueError("Gateway diarization requires the configured native WSS endpoint")
         if self.anonymous:
             if self.sessions_enabled and not self.anonymous_key:
                 raise ValueError("Anonymous bots require their own key")

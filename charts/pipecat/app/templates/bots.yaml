@@ -15,6 +15,7 @@
 {{- $image := required "Publish and verify the runtime image before configuring bots" $p.image }}
 {{- $hostname := required "pipecat.hostname is required" $p.hostname }}
 {{- $anonymous := $bot.anonymous | default false }}
+{{- include "pipecat.app.validateGatewaySpeech" (dict "bot" $bot "origin" $p.gatewayOrigin) }}
 {{- $gatewayRef := $bot.gatewaySecretRef | default dict }}
 {{- if and (not (empty $gatewayRef)) (hasPrefix "pipecat-bot-" $gatewayRef.name) (or (ne $gatewayRef.name (printf "pipecat-bot-%s" $bot.id)) (ne $gatewayRef.key "gatewayApiKey")) }}{{ fail "Managed gateway Secret references must match their bot and gatewayApiKey field" }}{{ end }}
 {{- $credentials := dict }}

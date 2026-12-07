@@ -83,6 +83,58 @@ class SpeechSettingsTests(unittest.TestCase):
             with self.subTest(kind=kind, invalid=invalid), self.assertRaises(ValueError):
                 Settings.model_validate({**config, kind: {**config[kind], field: invalid}})
 
+    def test_gateway_chat_override_must_share_the_caller_origin(self):
+        config = settings(Path("unused"), protected=True).model_dump()
+        routes = {
+            "stt": {
+                **config["stt"],
+                "gateway": True,
+                "base_url": "https://gateway.example.com:8443/self-hosted/api/v1/",
+            },
+            "tts": {
+                **config["tts"],
+                "gateway": True,
+                "base_url": "https://gateway.example.com:8443/self-hosted/api/v1/",
+            },
+            "diarization": {
+                "gateway": True,
+                "url": "wss://gateway.example.com:8443/self-hosted/api/v1/audio/diarization/stream",
+            },
+        }
+        config.update(gateway_origin="https://gateway.example.com:8443/")
+        for kind, route in routes.items():
+            native = {**config, kind: route}
+            with self.subTest(kind=kind):
+                settings_with_chat = Settings.model_validate(
+                    {
+                        **native,
+                        "gateway_base_url": "https://GATEWAY.example.com:8443/openrouter/api/v1/",
+                    }
+                )
+                self.assertEqual(
+                    settings_with_chat.gateway_url,
+                    "https://GATEWAY.example.com:8443/openrouter/api/v1/chat/completions",
+                )
+                for override in (
+                    "https://other.example.com:8443/openrouter/api/v1",
+                    "https://gateway.example.com/openrouter/api/v1",
+                    "https://gateway.example.com:8444/openrouter/api/v1",
+                    "https://gateway.example.com:8443@other.example.com/openrouter/api/v1",
+                ):
+                    with self.subTest(override=override), self.assertRaises(ValueError):
+                        Settings.model_validate({**native, "gateway_base_url": override})
+                with self.assertRaisesRegex(ValueError, "protected bot"):
+                    Settings.model_validate({**native, "anonymous": True})
+
+        config["gateway_base_url"] = "https://other.example.com/openrouter/api/v1"
+        Settings.model_validate(config)
+        config.update(
+            gateway_origin="https://gateway.example.com:443/",
+            gateway_base_url="https://gateway.example.com/openrouter/api/v1/",
+            stt={**routes["stt"], "base_url": "https://gateway.example.com:443/self-hosted/api/v1"},
+        )
+        Settings.model_validate(config)
+
 
 class NoticeTests(unittest.TestCase):
     def test_all_marker_boundaries_and_single_character_chunks(self):

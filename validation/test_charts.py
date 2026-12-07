@@ -75,6 +75,51 @@ class DeploymentBehaviorTests(unittest.TestCase):
         for chart in ("app", "shared"):
             self.render(chart, error="diarization")
 
+    def test_gateway_speech_rejects_bad_caller_routes_before_rendering(self):
+        routes = (
+            ("stt", "baseUrl", "https://gateway.example.com:8443/self-hosted/api/v1/"),
+            ("tts", "baseUrl", "https://gateway.example.com:8443/self-hosted/api/v1/"),
+            (
+                "diarization",
+                "url",
+                "wss://gateway.example.com:8443/self-hosted/api/v1/audio/diarization/stream",
+            ),
+        )
+        for kind, field, url in routes:
+            with self.subTest(kind=kind):
+                values = copy.deepcopy(self.values)
+                product = values["pipecat"]
+                product["gatewayOrigin"] = "https://gateway.example.com:8443/"
+                bot = product["bots"][0]
+                bot["gatewayBaseUrl"] = "https://GATEWAY.example.com:8443/openrouter/api/v1/"
+                bot[kind].update(gateway=True, **{field: url})
+                bot[kind].pop("secretRef", None)
+                self.render("app", values)
+
+                bot["anonymous"] = True
+                self.render("app", values, error="requires a protected bot")
+                bot["anonymous"] = False
+                bot[kind][field] = url.replace("gateway.example.com", "worker.example.com")
+                self.render("app", values, error="requires the configured native")
+                bot[kind][field] = url
+                for override in (
+                    "https://worker.example.com:8443/openrouter/api/v1",
+                    "https://gateway.example.com/openrouter/api/v1",
+                ):
+                    bot["gatewayBaseUrl"] = override
+                    self.render("app", values, error="must use the same origin")
+                bot["gatewayBaseUrl"] = "https://gateway.example.com:8443/v1/"
+                self.render("app", values, error="Expected a bound gateway HTTPS API base URL")
+
+        product = self.values["pipecat"]
+        bot = product["bots"][0]
+        bot["gatewayBaseUrl"] = "https://other.example.com/openrouter/api/v1"
+        self.render("app")
+        product["gatewayOrigin"] = "https://gateway.example.com/"
+        bot["gatewayBaseUrl"] = "https://gateway.example.com:443/openrouter/api/v1/"
+        bot["stt"].update(gateway=True, baseUrl="https://gateway.example.com/self-hosted/api/v1")
+        self.render("app")
+
     def test_disable_removes_only_selected_runtime_and_retains_shared_state(self):
         self.values["pipecat"]["scriptStorage"] = {
             "enabled": True,
