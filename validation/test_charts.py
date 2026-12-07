@@ -44,6 +44,37 @@ class DeploymentBehaviorTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return [item for item in yaml.safe_load_all(result.stdout) if item]
 
+    def test_gateway_speech_renders_without_direct_credentials(self):
+        bot = self.values["pipecat"]["bots"][0]
+        for kind in ("stt", "tts"):
+            bot[kind].update(gateway=True, baseUrl="https://gateway.example.com/self-hosted/api/v1")
+            bot[kind].pop("secretRef", None)
+        bot["diarization"].update(
+            gateway=True,
+            url="wss://gateway.example.com/self-hosted/api/v1/audio/diarization/stream",
+        )
+        del bot["diarization"]["secretRef"]
+        resources = self.render("app")
+        rendered = next(
+            item
+            for item in resources
+            if item["kind"] == "ConfigMap" and item["metadata"]["name"] == "pipecat-example"
+        )
+        config = json.loads(rendered["data"]["config.json"])
+        pod = next(
+            item["spec"]["template"]["spec"]
+            for item in resources
+            if item["kind"] == "Deployment" and item["metadata"]["name"] == "pipecat-example"
+        )
+        for kind in ("stt", "tts", "diarization"):
+            self.assertTrue(config[kind]["gateway"])
+            self.assertNotIn("key", config[kind])
+            self.assertNotIn(kind, [volume["name"] for volume in pod["volumes"]])
+        self.render("shared")
+        bot["diarization"]["secretRef"] = {"name": "worker", "key": "key"}
+        for chart in ("app", "shared"):
+            self.render(chart, error="diarization")
+
     def test_disable_removes_only_selected_runtime_and_retains_shared_state(self):
         self.values["pipecat"]["scriptStorage"] = {
             "enabled": True,

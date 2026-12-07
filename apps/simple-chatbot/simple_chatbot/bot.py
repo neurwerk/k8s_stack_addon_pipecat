@@ -146,7 +146,7 @@ async def run_bot(
     gate = PauseGate()
     llm_gate = PauseGate()
     llm_gate.llm_boundary = True
-    stt = HTTPSTT(settings.stt, http, timings, diarization=diarization)
+    stt = HTTPSTT(settings.stt, http, timings, diarization=diarization, gateway_token=credential)
     pipeline = Pipeline(
         [
             transport.input(),
@@ -164,7 +164,7 @@ async def run_bot(
                 profiles=diarization.profiles if diarization else None,
                 forget_speakers=diarization.reset if diarization else None,
             ),
-            HTTPTTS(settings.tts, http, activity),
+            HTTPTTS(settings.tts, http, activity, gateway_token=credential),
             transport.output(),
             assistant,
         ]

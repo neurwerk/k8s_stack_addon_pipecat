@@ -11,6 +11,9 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from simple_chatbot.turn import temporary_credentials
 
+NATIVE_SPEECH_PATH = "/self-hosted/api/v1"
+GATEWAY_DIARIZATION_PATH = NATIVE_SPEECH_PATH + "/audio/diarization/stream"
+
 
 class ConversationOptions(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -33,6 +36,7 @@ class Speech(BaseModel):
     base_url: str
     model: str = Field(min_length=1, max_length=200)
     key: SecretRef | None = None
+    gateway: bool = False
     voice: str = "alloy"
     language: str = "en"
     compute: Literal["CPU", "GPU"] | None = None
@@ -52,7 +56,8 @@ class OIDC(BaseModel):
 class Diarization(BaseModel):
     model_config = ConfigDict(extra="forbid")
     url: str
-    key: SecretRef
+    key: SecretRef | None = None
+    gateway: bool = False
     model_name: str = Field(default="", max_length=200)
     model_revision: str = Field(default="", max_length=200)
     compute: Literal["CPU", "GPU"] | None = None
@@ -62,16 +67,21 @@ class Diarization(BaseModel):
     @model_validator(mode="after")
     def validate_url(self) -> "Diarization":
         url = urlsplit(self.url)
+        path = GATEWAY_DIARIZATION_PATH if self.gateway else "/v1/diarization/stream"
         if (
-            url.scheme not in ("ws", "wss")
+            url.scheme not in (("wss",) if self.gateway else ("ws", "wss"))
             or not url.hostname
             or url.username is not None
             or url.password is not None
             or url.query
             or url.fragment
-            or url.path != "/v1/diarization/stream"
+            or url.path != path
         ):
             raise ValueError("Expected a diarization streaming WebSocket URL")
+        if self.gateway and self.key is not None:
+            raise ValueError("Gateway diarization forbids a direct key")
+        if not self.gateway and self.key is None:
+            raise ValueError("Direct diarization requires a key")
         return self
 
 
@@ -121,7 +131,13 @@ class Settings(BaseModel):
             raise ValueError("Enabled sessions require all gateway and speech settings")
         for value in [self.public_origin] + ([self.gateway_origin] if self.gateway_origin else []):
             url = urlsplit(value)
-            if url.scheme != "https" or not url.hostname or url.username or url.password:
+            if (
+                url.scheme != "https"
+                or not url.hostname
+                or url.username is not None
+                or url.password is not None
+                or re.search(r"[\s\\\x00-\x1f\x7f]", value)
+            ):
                 raise ValueError("Public and gateway origins must use HTTPS without credentials")
             if url.path not in ("", "/") or url.query or url.fragment:
                 raise ValueError("Expected an origin, not an endpoint path")
@@ -139,12 +155,28 @@ class Settings(BaseModel):
                 or path == "/v1"
             ):
                 raise ValueError("Expected a bound gateway HTTPS API base URL")
+        native_speech_url = self.gateway_origin.rstrip("/") + NATIVE_SPEECH_PATH
         for speech in (self.stt, self.tts):
             if speech is None:
                 continue
             url = urlsplit(speech.base_url)
             if url.scheme not in ("https", "http") or not url.hostname or url.username:
                 raise ValueError("Invalid speech API URL")
+            if speech.gateway and (
+                self.anonymous
+                or not self.gateway_origin
+                or speech.key is not None
+                or speech.base_url.rstrip("/") != native_speech_url
+            ):
+                raise ValueError("Gateway speech requires a protected bot and native HTTPS")
+        if self.diarization and self.diarization.gateway:
+            gateway_authority = urlsplit(self.gateway_origin).netloc
+            if (
+                self.anonymous
+                or not gateway_authority
+                or self.diarization.url != f"wss://{gateway_authority}{GATEWAY_DIARIZATION_PATH}"
+            ):
+                raise ValueError("Gateway diarization requires a protected bot and native WSS")
         if self.anonymous:
             if self.sessions_enabled and not self.anonymous_key:
                 raise ValueError("Anonymous bots require their own key")

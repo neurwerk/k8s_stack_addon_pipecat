@@ -53,6 +53,37 @@ def settings(key: Path, *, protected=False, enabled=True, bot="example") -> Sett
     return Settings.model_validate(data)
 
 
+class SpeechSettingsTests(unittest.TestCase):
+    def test_bearer_modes_require_the_exact_native_gateway_urls(self):
+        config = settings(Path("unused"), protected=True).model_dump()
+        for kind in ("stt", "tts"):
+            config[kind].update(
+                gateway=True, base_url="https://gateway.example.com/self-hosted/api/v1"
+            )
+        config["diarization"] = dict(
+            gateway=True,
+            url="wss://gateway.example.com/self-hosted/api/v1/audio/diarization/stream",
+        )
+        Settings.model_validate(config)
+        for kind, field, invalid in (
+            ("stt", "base_url", "https://worker.example.com/self-hosted/api/v1"),
+            ("tts", "base_url", "https://gateway.example.com:8443/self-hosted/api/v1"),
+            (
+                "diarization",
+                "url",
+                "wss://worker.example.com/self-hosted/api/v1/audio/diarization/stream",
+            ),
+            (
+                "diarization",
+                "url",
+                "ws://gateway.example.com/self-hosted/api/v1/audio/diarization/stream",
+            ),
+            ("diarization", "url", "wss://gateway.example.com/v1/diarization/stream"),
+        ):
+            with self.subTest(kind=kind, invalid=invalid), self.assertRaises(ValueError):
+                Settings.model_validate({**config, kind: {**config[kind], field: invalid}})
+
+
 class NoticeTests(unittest.TestCase):
     def test_all_marker_boundaries_and_single_character_chunks(self):
         # Wire examples are deliberately independent of the splitter constant:

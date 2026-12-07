@@ -26,14 +26,16 @@ from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.workers.runner import WorkerRunner
 from test_security import FakeConnection, settings
 from websockets.asyncio.server import serve
+from websockets.exceptions import InvalidStatus
 
 from simple_chatbot.activity import Activity as CallActivity
 from simple_chatbot.activity import ActivityObserver
-from simple_chatbot.config import Diarization
+from simple_chatbot.config import Diarization, Speech
 from simple_chatbot.diarization import (
     Activity,
     DiarizationError,
     DiarizationSession,
+    GatewayConnect,
     SpeakerSpan,
 )
 from simple_chatbot.server import create_app
@@ -204,6 +206,7 @@ class StreamingTests(unittest.IsolatedAsyncioTestCase):
         self.directory = tempfile.TemporaryDirectory()
         self.key = Path(self.directory.name) / "key"
         self.key.write_text("synthetic-service-key")
+        self.bearer = "Bearer synthetic-service-key"
         self.states = {}
         self.connection_count = 0
         self.drop_ack = False
@@ -230,7 +233,7 @@ class StreamingTests(unittest.IsolatedAsyncioTestCase):
         self.directory.cleanup()
 
     async def handle(self, socket):
-        self.assertEqual(socket.request.headers["Authorization"], "Bearer synthetic-service-key")
+        self.assertEqual(socket.request.headers["Authorization"], self.bearer)
         self.connection_count += 1
         message = json.loads(await socket.recv())
         if message["type"] == "start":
@@ -329,6 +332,49 @@ class StreamingTests(unittest.IsolatedAsyncioTestCase):
                     }
                 )
             )
+
+    async def test_gateway_caller_credential_survives_start_and_resume(self):
+        self.bearer = "Bearer synthetic-user"
+        gateway_url = "wss://gateway.example.com/self-hosted/api/v1/audio/diarization/stream"
+        self.client = DiarizationSession(
+            Diarization(url=gateway_url, gateway=True), gateway_token="synthetic-user"
+        )
+
+        def loopback(url, **kwargs):
+            self.assertEqual(url, gateway_url)
+            return GatewayConnect(self.config.url, **kwargs)
+
+        with patch("simple_chatbot.diarization.GatewayConnect", side_effect=loopback):
+            try:
+                await self.client.attach()
+                session_id = self.client.session_id
+                await self.client.detach()
+                await self.client.attach()
+                self.assertEqual(self.client.session_id, session_id)
+                self.assertEqual(self.connection_count, 2)
+            finally:
+                await self.client.delete()
+
+    async def test_gateway_websocket_rejects_redirect_before_sending_another_bearer(self):
+        paths = []
+
+        def redirect(connection, request):
+            paths.append(request.path)
+            if request.path == "/redirected":
+                return None
+            response = connection.respond(307, "Redirect")
+            response.headers["Location"] = "/redirected"
+            return response
+
+        async with serve(self.handle, "127.0.0.1", 0, process_request=redirect) as server:
+            port = server.sockets[0].getsockname()[1]
+            with self.assertRaises(InvalidStatus):
+                await GatewayConnect(
+                    f"ws://127.0.0.1:{port}/self-hosted/api/v1/audio/diarization/stream",
+                    additional_headers={"Authorization": "Bearer synthetic-user"},
+                    proxy=None,
+                )
+        self.assertEqual(paths, ["/self-hosted/api/v1/audio/diarization/stream"])
 
     async def test_disconnect_resumes_voice_state_and_absolute_timeline(self):
         await self.client.attach()
@@ -434,6 +480,12 @@ class StreamingTests(unittest.IsolatedAsyncioTestCase):
 
         def respond(request):
             body = request.content
+            self.assertEqual(
+                str(request.url),
+                "https://gateway.example.com/self-hosted/api/v1/audio/transcriptions",
+            )
+            self.assertEqual(request.headers["Authorization"], "Bearer synthetic-user")
+            self.assertIn(b"self-hosted/stt-general", body)
             self.assertIn(b"verbose_json", body)
             self.assertIn(b"timestamp_granularities[]", body)
             wav_start = body.index(b"RIFF")
@@ -454,7 +506,17 @@ class StreamingTests(unittest.IsolatedAsyncioTestCase):
             activity = CallActivity()
             self.client.activity = activity
             timings = TurnTimings(AsyncMock(), activity)
-            stt = HTTPSTT(settings(self.key).stt, http, timings, diarization=self.client)
+            stt = HTTPSTT(
+                Speech(
+                    base_url="https://gateway.example.com/self-hosted/api/v1",
+                    model="self-hosted/stt-general",
+                    gateway=True,
+                ),
+                http,
+                timings,
+                diarization=self.client,
+                gateway_token="synthetic-user",
+            )
             collector = Collector()
             worker = PipelineWorker(
                 Pipeline([stt, collector]),

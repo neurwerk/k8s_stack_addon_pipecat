@@ -230,6 +230,27 @@ class SpeechTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         await self.http.aclose()
 
+    async def test_native_gateway_synthesis_uses_caller_and_preserves_pcm(self):
+        config = Speech(
+            base_url="https://gateway.example.com/self-hosted/api/v1",
+            gateway=True,
+            model="self-hosted/tts-german",
+            voice="example",
+        )
+        tts = HTTPTTS(config, self.http, gateway_token="synthetic-user")
+        frames = [frame async for frame in tts.run_tts("Hallo!", "synthetic")]
+        (request,) = self.requests
+        self.assertEqual(str(request.url), config.base_url + "/audio/speech")
+        self.assertEqual(request.headers["Authorization"], "Bearer synthetic-user")
+        self.assertEqual(
+            json.loads(request.content),
+            dict(model=config.model, voice="example", input="Hallo!", response_format="pcm"),
+        )
+        self.assertEqual(
+            b"".join(frame.audio for frame in frames if isinstance(frame, TTSAudioRawFrame)),
+            self.pcm,
+        )
+
     async def test_formatting_only_fragments_do_not_request_speech(self):
         for text in ("**", "*", "---", "-", "`", "```", " \n** ` -\t", "\n"):
             with self.subTest(text=text):
