@@ -53,6 +53,112 @@ def settings(key: Path, *, protected=False, enabled=True, bot="example") -> Sett
     return Settings.model_validate(data)
 
 
+class SpeechSettingsTests(unittest.TestCase):
+    def test_bearer_modes_require_the_exact_native_gateway_urls(self):
+        config = settings(Path("unused"), protected=True).model_dump()
+        for kind in ("stt", "tts"):
+            config[kind].update(
+                gateway=True, base_url="https://gateway.example.com/self-hosted/api/v1"
+            )
+        config["diarization"] = dict(
+            gateway=True,
+            url="wss://gateway.example.com/self-hosted/api/v1/audio/diarization/stream",
+        )
+        Settings.model_validate(config)
+        for kind, field, invalid in (
+            ("stt", "base_url", "https://worker.example.com/self-hosted/api/v1"),
+            ("tts", "base_url", "https://gateway.example.com:8443/self-hosted/api/v1"),
+            ("stt", "base_url", "https://user@gateway.example.com/self-hosted/api/v1"),
+            ("tts", "base_url", "https://gateway.example.com/self-hosted/api/v1?"),
+            (
+                "diarization",
+                "url",
+                "wss://worker.example.com/self-hosted/api/v1/audio/diarization/stream",
+            ),
+            (
+                "diarization",
+                "url",
+                "ws://gateway.example.com/self-hosted/api/v1/audio/diarization/stream",
+            ),
+            ("diarization", "url", "wss://gateway.example.com/v1/diarization/stream"),
+            (
+                "diarization",
+                "url",
+                "wss://gateway.example.com/self-hosted/api/v1/audio/diarization/stream#",
+            ),
+        ):
+            with self.subTest(kind=kind, invalid=invalid), self.assertRaises(ValueError):
+                Settings.model_validate({**config, kind: {**config[kind], field: invalid}})
+
+    def test_gateway_native_endpoints_accept_equivalent_https_ports(self):
+        config = settings(Path("unused"), protected=True).model_dump()
+        for origin_port, endpoint_port in ((":443", ""), ("", ":443")):
+            with self.subTest(origin_port=origin_port, endpoint_port=endpoint_port):
+                config["gateway_origin"] = f"https://gateway.example.com{origin_port}/"
+                authority = f"GATEWAY.example.com{endpoint_port}"
+                for kind in ("stt", "tts"):
+                    config[kind].update(
+                        gateway=True, base_url=f"https://{authority}/self-hosted/api/v1/"
+                    )
+                config["diarization"] = dict(
+                    gateway=True,
+                    url=f"wss://{authority}/self-hosted/api/v1/audio/diarization/stream",
+                )
+                Settings.model_validate(config)
+
+    def test_gateway_chat_override_must_share_the_caller_origin(self):
+        config = settings(Path("unused"), protected=True).model_dump()
+        routes = {
+            "stt": {
+                **config["stt"],
+                "gateway": True,
+                "base_url": "https://gateway.example.com:8443/self-hosted/api/v1/",
+            },
+            "tts": {
+                **config["tts"],
+                "gateway": True,
+                "base_url": "https://gateway.example.com:8443/self-hosted/api/v1/",
+            },
+            "diarization": {
+                "gateway": True,
+                "url": "wss://gateway.example.com:8443/self-hosted/api/v1/audio/diarization/stream",
+            },
+        }
+        config.update(gateway_origin="https://gateway.example.com:8443/")
+        for kind, route in routes.items():
+            native = {**config, kind: route}
+            with self.subTest(kind=kind):
+                settings_with_chat = Settings.model_validate(
+                    {
+                        **native,
+                        "gateway_base_url": "https://GATEWAY.example.com:8443/openrouter/api/v1/",
+                    }
+                )
+                self.assertEqual(
+                    settings_with_chat.gateway_url,
+                    "https://GATEWAY.example.com:8443/openrouter/api/v1/chat/completions",
+                )
+                for override in (
+                    "https://other.example.com:8443/openrouter/api/v1",
+                    "https://gateway.example.com/openrouter/api/v1",
+                    "https://gateway.example.com:8444/openrouter/api/v1",
+                    "https://gateway.example.com:8443@other.example.com/openrouter/api/v1",
+                ):
+                    with self.subTest(override=override), self.assertRaises(ValueError):
+                        Settings.model_validate({**native, "gateway_base_url": override})
+                with self.assertRaisesRegex(ValueError, "protected bot"):
+                    Settings.model_validate({**native, "anonymous": True})
+
+        config["gateway_base_url"] = "https://other.example.com/openrouter/api/v1"
+        Settings.model_validate(config)
+        config.update(
+            gateway_origin="https://gateway.example.com:443/",
+            gateway_base_url="https://gateway.example.com/openrouter/api/v1/",
+            stt={**routes["stt"], "base_url": "https://gateway.example.com:443/self-hosted/api/v1"},
+        )
+        Settings.model_validate(config)
+
+
 class NoticeTests(unittest.TestCase):
     def test_all_marker_boundaries_and_single_character_chunks(self):
         # Wire examples are deliberately independent of the splitter constant:

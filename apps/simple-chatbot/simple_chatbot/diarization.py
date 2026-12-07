@@ -78,6 +78,12 @@ class Operation:
     activity_token: int | None = None
 
 
+class GatewayConnect(connect):
+    def process_redirect(self, exc: Exception) -> Exception:
+        # A caller's token and audio are scoped to this exact gateway route.
+        return exc
+
+
 class DiarizationSession:
     """One browser owner's model state, retained across voice connections.
 
@@ -85,8 +91,9 @@ class DiarizationSession:
     Pipecat audio path; the queue is bounded by both count and PCM bytes.
     """
 
-    def __init__(self, settings: Diarization) -> None:
+    def __init__(self, settings: Diarization, *, gateway_token: str = "") -> None:
         self.settings = settings
+        self._gateway_token = gateway_token
         self.profiles = SpeakerProfiles(ttl=settings.profile_ttl_seconds)
         self.session_id: str | None = None
         self.position = 0  # Continuous application timeline, including across resets.
@@ -230,10 +237,20 @@ class DiarizationSession:
 
     async def _connect(self) -> None:
         await self._disconnect()
+        dial: type[connect]
+        if self.settings.gateway:
+            if not self._gateway_token:
+                raise DiarizationError("Missing gateway caller credential")
+            dial = GatewayConnect
+            bearer = self._gateway_token
+        else:
+            assert self.settings.key
+            dial = connect
+            bearer = self.settings.key.read()
         async with asyncio.timeout(self.settings.timeout_seconds):
-            self.socket = await connect(
+            self.socket = await dial(
                 self.settings.url,
-                additional_headers={"Authorization": "Bearer " + self.settings.key.read()},
+                additional_headers={"Authorization": "Bearer " + bearer},
                 open_timeout=self.settings.timeout_seconds,
                 close_timeout=2,
                 max_size=65536,

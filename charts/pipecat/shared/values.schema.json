@@ -72,9 +72,19 @@
   },
   "definitions": {
     "diarization": {
-      "type": "object", "additionalProperties": false, "required": ["url", "secretRef"],
+      "type": "object", "additionalProperties": false, "required": ["url"],
+      "if": {"required": ["gateway"], "properties": {"gateway": {"const": true}}},
+      "then": {
+        "properties": {"url": {"pattern": "^wss://[^\\s/?#@]+/self-hosted/api/v1/audio/diarization/stream$"}},
+        "not": {"required": ["secretRef"]}
+      },
+      "else": {
+        "required": ["secretRef"],
+        "properties": {"url": {"pattern": "^wss?://[^\\s/?#@]+/v1/diarization/stream$"}}
+      },
       "properties": {
-        "url": {"type": "string", "pattern": "^wss?://[^\\s/?#@]+/v1/diarization/stream$"},
+        "url": {"type": "string"},
+        "gateway": {"type": "boolean"},
         "modelName": {"type": "string", "minLength": 1, "maxLength": 200},
         "modelRevision": {"type": "string", "minLength": 1, "maxLength": 200},
         "compute": {"enum": ["CPU", "GPU"]},

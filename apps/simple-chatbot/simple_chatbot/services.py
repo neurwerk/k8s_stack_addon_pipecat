@@ -42,7 +42,11 @@ from simple_chatbot.speakers import SPEAKER_TOOLS, SpeakerProfiles
 from simple_chatbot.timings import TurnTiming, TurnTimings
 
 
-def speech_headers(speech: Speech) -> dict[str, str]:
+def speech_headers(speech: Speech, gateway_token: str) -> dict[str, str]:
+    if speech.gateway:
+        if not gateway_token:
+            raise ValueError("Missing gateway caller credential")
+        return {"Authorization": "Bearer " + gateway_token}
     return {"Authorization": "Bearer " + speech.key.read()} if speech.key else {}
 
 
@@ -589,9 +593,12 @@ class HTTPSTT(SegmentedSTTService):
         http: httpx.AsyncClient,
         timings: TurnTimings | None = None,
         diarization: DiarizationSession | None = None,
+        *,
+        gateway_token: str = "",
     ) -> None:
         super().__init__(sample_rate=16000)
         self.speech = settings
+        self._gateway_token = gateway_token
         self.http = http
         self.timings = timings
         self.activity = timings.activity if timings else None
@@ -697,7 +704,8 @@ class HTTPSTT(SegmentedSTTService):
             async with self.http.stream(
                 "POST",
                 self.speech.base_url.rstrip("/") + "/audio/transcriptions",
-                headers=speech_headers(self.speech),
+                headers=speech_headers(self.speech, self._gateway_token),
+                follow_redirects=False,
                 files={"file": ("speech.wav", audio, "audio/wav")},
                 data={
                     "model": self.speech.model,
@@ -779,7 +787,12 @@ async def speech_text(text: str, text_type: str) -> str:
 
 class HTTPTTS(TTSService):
     def __init__(
-        self, settings: Speech, http: httpx.AsyncClient, activity: Activity | None = None
+        self,
+        settings: Speech,
+        http: httpx.AsyncClient,
+        activity: Activity | None = None,
+        *,
+        gateway_token: str = "",
     ) -> None:
         super().__init__(
             sample_rate=24000,
@@ -794,6 +807,7 @@ class HTTPTTS(TTSService):
             text_transforms=[("*", speech_text)],
         )
         self.speech = settings
+        self._gateway_token = gateway_token
         self.http = http
         self.activity = activity
         self.timing: TurnTiming | None = None
@@ -875,7 +889,8 @@ class HTTPTTS(TTSService):
             async with self.http.stream(
                 "POST",
                 self.speech.base_url.rstrip("/") + "/audio/speech",
-                headers=speech_headers(self.speech),
+                headers=speech_headers(self.speech, self._gateway_token),
+                follow_redirects=False,
                 json={
                     "model": self.speech.model,
                     "voice": self.speech.voice,

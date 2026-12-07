@@ -74,12 +74,15 @@ def create_app(settings: Settings) -> FastAPI:
     create_lock = asyncio.Lock()
     speaker_sessions: dict[str, DiarizationSession] = {}
 
-    def speakers(owner: str) -> DiarizationSession | None:
+    def speakers(session: WebSession) -> DiarizationSession | None:
         if not settings.diarization:
             return None
-        if owner not in speaker_sessions:
-            speaker_sessions[owner] = DiarizationSession(settings.diarization)
-        return speaker_sessions[owner]
+        if session.id not in speaker_sessions:
+            speaker_sessions[session.id] = DiarizationSession(
+                settings.diarization,
+                gateway_token=session.token if settings.diarization.gateway else "",
+            )
+        return speaker_sessions[session.id]
 
     async def forget_owner(owner: str) -> None:
         state = speaker_sessions.pop(owner, None)
@@ -330,7 +333,7 @@ def create_app(settings: Settings) -> FastAPI:
                     raise ValueError("Missing answer")
                 peers[connection.pc_id] = peer
                 notices.pop(session.id, None)
-                speaker_state = speakers(session.id)
+                speaker_state = speakers(session)
 
                 def notice(text: str) -> None:
                     events = notices.setdefault(session.id, [])
@@ -441,7 +444,7 @@ def create_app(settings: Settings) -> FastAPI:
             await websocket.accept()
             peers[key] = Peer(session.id, websocket, session.expires, task=asyncio.current_task())
             notices.pop(session.id, None)
-            speaker_state = speakers(session.id)
+            speaker_state = speakers(session)
 
         def notice(text: str) -> None:
             events = notices.setdefault(session.id, [])
