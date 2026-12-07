@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from typing import cast
+from urllib.parse import urlsplit
 
 from k8s_stack_tooling.addons import Addon, Selection, expand_setup
 from k8s_stack_tooling.gateway_catalog.values import merge_values
@@ -18,7 +19,11 @@ _MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,127}")
 _PROVIDER_GRANT = re.compile(r"provider:[a-z0-9][a-z0-9-]{0,47}:global-use")
 _BRIDGE = "auth-keycloak-api-key-bridge"
 _RESERVED_IDS = {"turn", "product-values", "channel-controller", "channel-config"}
-_DICTATION_PERMISSIONS = ["llm:invoke", "model:self-hosted/stt-general:invoke"]
+_DICTATION_PREFIX = "pipecat-stt-"
+_DICTATION_MODEL = "self-hosted/stt-general"
+_DICTATION_PERMISSIONS = ["llm:invoke", f"model:{_DICTATION_MODEL}:invoke"]
+_NATIVE_SPEECH_PATH = "/self-hosted/api/v1"
+_GATEWAY_AUTHORITY = re.compile(r"[A-Za-z0-9.-]+(?::[1-9][0-9]{0,4})?")
 
 
 class SelectionError(ValueError):
@@ -91,15 +96,19 @@ def validate_selection(addon: Addon, selection: Selection, product: object) -> N
         instance = instances[bot.id]
         if instance.recipe != "bot":
             raise SelectionError("Pipecat bot requires the bot recipe")
-        features = recipes[instance.recipe].features | instance.features
-        if features != {
+        declared = recipes[instance.recipe].features
+        features = declared | instance.features
+        expected = {
             "runtime": bot.gateway or bool(bot.speech),
             "gateway": bot.gateway,
             "stt": "sttApiKey" in bot.speech,
             "tts": "ttsApiKey" in bot.speech,
             "diarization": "diarizationApiKey" in bot.speech,
-            "stt-dictation": bot.id in domain.stt_dictation,
-        }:
+        }
+        dictation = bot.id in domain.stt_dictation
+        if "stt-dictation" in declared or dictation:
+            expected["stt-dictation"] = dictation
+        if features != expected:
             raise SelectionError("Pipecat bot features differ from product settings")
     expand_setup(addon, selected)
 
@@ -146,7 +155,8 @@ def select_pipecat(product: object) -> PipecatSelection:
         slugs.add(slug)
         anonymous = row["anonymous"]
         stt_dictation = identity in dictation
-        bot = _select_bot(row, identity, anonymous, managed, stt_dictation)
+        _validate_dictation_binding(row, identity, anonymous, stt_dictation, product)
+        bot = _select_bot(row, identity, anonymous, managed)
         if bot.gateway or stt_dictation:
             approval = _settings(_settings(product, "machineIdentityApprovals"), identity)
             if stt_dictation:
@@ -159,6 +169,7 @@ def select_pipecat(product: object) -> PipecatSelection:
     if not dictation <= identities:
         raise SelectionError("Managed STT dictation must select an existing protected bot")
     oidc = _settings(product, "oidc")
+    _reject_dictation_secret(oidc.get("secretName"))
     oidc_enabled = _enabled(oidc, bool(rows))
     if rows and not oidc_enabled:
         raise SelectionError("All Pipecat bots require OIDC, including anonymous and disabled bots")
@@ -173,6 +184,7 @@ def select_pipecat(product: object) -> PipecatSelection:
     ):
         raise SelectionError("Pipecat OIDC requires the reviewed client and Secret reference")
     turn = _settings(product, "turn")
+    _reject_dictation_secret(turn.get("secretName"))
     turn_enabled = _enabled(turn, False)
     if (
         managed
@@ -210,12 +222,81 @@ def _validate_approval(approval: dict[str, object], client_id: str, permissions:
         raise SelectionError("Pipecat machine requires explicit matching client approval")
 
 
+def _is_dictation_secret(name: object) -> bool:
+    return isinstance(name, str) and name.startswith(_DICTATION_PREFIX)
+
+
+def _reject_dictation_secret(name: object) -> None:
+    if _is_dictation_secret(name):
+        raise SelectionError("Managed STT Secrets are reserved for the owning bot's STT caller")
+
+
+def _secret_name(reference: object) -> object:
+    return reference.get("name") if isinstance(reference, dict) else None
+
+
+def _native_gateway_authority(value: object, paths: tuple[str, ...]) -> str | None:
+    # Match the app chart's HTTPS authority grammar and default port.
+    if not isinstance(value, str) or not re.fullmatch(r"https://[^\x00-\x20\x7f\\?#]+", value):
+        return None
+    try:
+        url = urlsplit(value)
+        if url.path in paths and _GATEWAY_AUTHORITY.fullmatch(url.netloc):
+            return f"{url.hostname}:{url.port or 443}"
+    except ValueError:
+        pass
+    return None
+
+
+def _validate_dictation_binding(
+    row: dict[str, object],
+    identity: str,
+    anonymous: bool,
+    selected: bool,
+    product: dict[str, object],
+) -> None:
+    if selected and anonymous:
+        raise SelectionError("Managed STT dictation requires a protected bot")
+    for slot in ("gatewaySecretRef", "iceSecretRef", "browserIceSecretRef"):
+        _reject_dictation_secret(_secret_name(row.get(slot)))
+    for slot in ("tts", "diarization"):
+        _reject_dictation_secret(_secret_name(_settings(row, slot).get("secretRef")))
+    script = row.get("script")
+    if isinstance(script, dict):
+        _reject_dictation_secret(script.get("secretName"))
+
+    stt = _settings(row, "stt")
+    ref = stt.get("secretRef")
+    managed_key = _is_dictation_secret(_secret_name(ref))
+    if not (selected or managed_key):
+        return
+    origin = _native_gateway_authority(product.get("gatewayOrigin"), ("", "/"))
+    url = stt.get("baseUrl")
+    if managed_key:
+        endpoint = _native_gateway_authority(url, (_NATIVE_SPEECH_PATH, _NATIVE_SPEECH_PATH + "/"))
+        if (
+            not selected
+            or ref != {"name": f"{_DICTATION_PREFIX}{identity}-key", "key": "apiKey"}
+            or not origin
+            or origin != endpoint
+            or stt.get("model") != _DICTATION_MODEL
+        ):
+            raise SelectionError("Managed STT requires the owning bot's key, gateway URL and model")
+    elif ref and (
+        stt.get("gateway") is True
+        or (
+            isinstance(url, str)
+            and origin
+            and origin == _native_gateway_authority(url.rstrip("/"), (_NATIVE_SPEECH_PATH,))
+        )
+    ):
+        raise SelectionError("Gateway STT forbids a direct-worker key")
+
+
 def _select_bot(
-    row: dict[str, object], identity: str, anonymous: bool, managed: bool, stt_dictation: bool
+    row: dict[str, object], identity: str, anonymous: bool, managed: bool
 ) -> PipecatBot:
     name = f"pipecat-bot-{identity}"
-    if stt_dictation and anonymous:
-        raise SelectionError("Managed STT dictation requires a protected bot")
     if not anonymous and "gatewaySecretRef" in row:
         raise SelectionError("Protected Pipecat bots cannot select a gateway key")
     gateway = (

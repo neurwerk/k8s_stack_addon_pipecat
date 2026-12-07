@@ -1,6 +1,10 @@
 {{- if .Values.pipecat.enabled }}
 {{- $p := .Values.pipecat }}
 {{- if and (hasKey $p.oidc "enabled") (not $p.oidc.enabled) }}{{ fail "All bots require OIDC integration; anonymous only controls application access" }}{{ end }}
+{{- include "pipecat.app.rejectDictationSecret" $p.oidc.secretName }}
+{{- include "pipecat.app.rejectDictationSecret" $p.turn.secretName }}
+{{- $dictation := $p.sttDictation | default list }}
+{{- if and $dictation (not (get ($p.secretSync | default dict) "enabled")) }}{{ fail "Managed STT dictation requires secret delivery" }}{{ end }}
 {{- $ids := dict }}
 {{- $slugs := dict }}
 {{- range $bot := $p.bots }}
@@ -10,6 +14,7 @@
 {{- $_ := set $slugs $slug true }}
 {{- if hasKey $ids $bot.id }}{{ fail "Bot IDs must be unique" }}{{ end }}
 {{- $_ := set $ids $bot.id true }}
+{{- include "pipecat.app.validateDictationBinding" (dict "bot" $bot "origin" $p.gatewayOrigin "selected" (has $bot.id $dictation)) }}
 {{- if or (not (hasKey $bot "enabled")) $bot.enabled }}
 {{- $name := printf "pipecat-%s" $bot.id }}
 {{- $image := required "Publish and verify the runtime image before configuring bots" $p.image }}
@@ -42,7 +47,7 @@
 {{- $speech := get $bot $kind }}
 {{- if $speech }}
 {{- $service := dict "base_url" $speech.baseUrl "model" $speech.model }}
-{{- if $speech.gateway }}{{ $_ := set $service "gateway" true }}{{ end }}
+{{- if and $speech.gateway (not $speech.secretRef) }}{{ $_ := set $service "gateway" true }}{{ end }}
 {{- if $speech.voice }}{{ $_ := set $service "voice" $speech.voice }}{{ end }}
 {{- if $speech.language }}{{ $_ := set $service "language" $speech.language }}{{ end }}
 {{- if $speech.compute }}{{ $_ := set $service "compute" $speech.compute }}{{ end }}
@@ -227,5 +232,8 @@ spec:
             backend:
               service: {name: {{ $name }}, port: {name: http}}
 {{- end }}
+{{- end }}
+{{- range $dictation }}
+{{- if not (hasKey $ids .) }}{{ fail "Managed STT dictation must select an existing protected bot" }}{{ end }}
 {{- end }}
 {{- end }}

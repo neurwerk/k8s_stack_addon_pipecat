@@ -3,9 +3,9 @@ kind: AddonRelease
 metadata:
   name: pipecat
 spec:
-  version: 0.2.10
-  # Runtime 0.2.4 and tooling 0.2.5 publication and anonymous linux/amd64 pulls verified.
-  status: ready
+  version: 0.2.11
+  # Installable after the matching Pipecat Tooling 0.2.6 image is verified and pinned.
+  status: staged
   sourceName: pipecat-addon
   configurationKey: pipecat
   prerequisites:

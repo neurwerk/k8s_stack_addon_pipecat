@@ -8,6 +8,7 @@
       "required": ["enabled", "bots", "oidc"],
       "properties": {
         "enabled": {"type": "boolean"},
+        "sttDictation": {"type": "array", "uniqueItems": true, "maxItems": 32, "items": {"type": "string", "pattern": "^[a-z](?:[a-z0-9-]{0,38}[a-z0-9])?$"}},
         "turn": {"type": "object", "properties": {
           "enabled": {"type": "boolean"},
           "hostname": {"type": "string", "pattern": "^$|^[a-z0-9-]+(\\.[a-z0-9-]+)+$"},
@@ -57,8 +58,7 @@
       "type": "object", "additionalProperties": false, "required": ["baseUrl", "model"],
       "if": {"required": ["gateway"], "properties": {"gateway": {"const": true}}},
       "then": {
-        "properties": {"baseUrl": {"pattern": "^https://[^\\s/?#@]+/self-hosted/api/v1/?$"}},
-        "not": {"required": ["secretRef"]}
+        "properties": {"baseUrl": {"pattern": "^https://[^\\s/?#@]+/self-hosted/api/v1/?$"}}
       },
       "properties": {
         "baseUrl": {"type": "string", "pattern": "^https?://[^?#]+$"},
@@ -117,7 +117,11 @@
         "bindingId": {"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$"},
         "modelId": {"type": "string", "minLength": 1, "maxLength": 200},
         "stt": {"$ref": "#/definitions/speech"},
-        "tts": {"$ref": "#/definitions/speech"},
+        "tts": {"allOf": [
+          {"$ref": "#/definitions/speech"},
+          {"if": {"required": ["gateway"], "properties": {"gateway": {"const": true}}},
+           "then": {"not": {"required": ["secretRef"]}}}
+        ]},
         "diarization": {"$ref": "#/definitions/diarization"},
         "gatewaySecretRef": {"$ref": "#/definitions/secret"},
         "iceSecretRef": {"$ref": "#/definitions/secret"},

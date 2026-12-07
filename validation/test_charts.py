@@ -44,6 +44,78 @@ class DeploymentBehaviorTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return [item for item in yaml.safe_load_all(result.stdout) if item]
 
+    def test_dictation_stages_with_worker_and_activates_with_own_key(self):
+        product = self.values["pipecat"]
+        product["sttDictation"] = ["example"]
+        stt = product["bots"][0]["stt"]
+        worker = {"name": "worker", "key": "workerKey"}
+        caller = {"name": "pipecat-stt-example-key", "key": "apiKey"}
+        stt["secretRef"] = worker
+
+        def assert_stt_credentials(reference):
+            resources = self.render("app")
+            named = {
+                item["kind"]: item
+                for item in resources
+                if item["metadata"]["name"] == "pipecat-example"
+            }
+            config = json.loads(named["ConfigMap"]["data"]["config.json"])["stt"]
+            self.assertEqual(config["base_url"], stt["baseUrl"])
+            self.assertNotIn("gateway", config)
+            self.assertEqual(config["key"], {"file": "/credentials/stt/value"})
+            pod = named["Deployment"]["spec"]["template"]["spec"]
+            volume = next(volume["secret"] for volume in pod["volumes"] if volume["name"] == "stt")
+            self.assertEqual(volume["secretName"], reference["name"])
+            self.assertEqual(volume["items"], [{"key": reference["key"], "path": "value"}])
+
+        assert_stt_credentials(worker)
+        stt.update(
+            baseUrl="https://GATEWAY.example.com:443/self-hosted/api/v1/",
+            model="self-hosted/stt-general",
+        )
+        self.render("app", error="Gateway STT forbids a direct-worker key")
+        stt["secretRef"] = caller
+        assert_stt_credentials(caller)
+        stt["gateway"] = True
+        assert_stt_credentials(caller)
+        del stt["gateway"]
+        valid = stt.copy()
+        for change in (
+            {"secretRef": {"name": "pipecat-stt-public-example-key", "key": "apiKey"}},
+            {"secretRef": {**caller, "key": "sttApiKey"}},
+            {"secretRef": {"name": "pipecat-stt-example-verifier", "key": "apiKeySha256"}},
+            {"secretRef": {"name": "pipecat-stt-example-oidc", "key": "clientSecret"}},
+            {"baseUrl": "https://worker.example.com/self-hosted/api/v1"},
+            {"baseUrl": "https://gateway.example.com/v1"},
+            {"model": "whisper"},
+        ):
+            with self.subTest(change=change):
+                stt.update(valid | change)
+                self.render("app", error="owning bot's key, gateway URL and model")
+        stt.update(valid)
+        del product["sttDictation"]
+        self.render("app", error="owning bot's key, gateway URL and model")
+
+    def test_dictation_secret_names_are_reserved_in_other_credential_slots(self):
+        ref = {"name": "pipecat-stt-example-key", "key": "apiKey"}
+        for path in (
+            ("bots", 1, "gatewaySecretRef"),
+            ("bots", 0, "iceSecretRef"),
+            ("bots", 0, "browserIceSecretRef"),
+            ("bots", 0, "tts", "secretRef"),
+            ("bots", 0, "diarization", "secretRef"),
+            ("bots", 0, "script", "secretName"),
+            ("oidc", "secretName"),
+            ("turn", "secretName"),
+        ):
+            with self.subTest(path=path):
+                values = copy.deepcopy(self.values)
+                slot = values["pipecat"]
+                for part in path[:-1]:
+                    slot = slot[part]
+                slot[path[-1]] = ref["name"] if path[-1] == "secretName" else ref
+                self.render("app", values, error="Managed STT Secrets are reserved")
+
     def test_gateway_speech_renders_without_direct_credentials(self):
         bot = self.values["pipecat"]["bots"][0]
         for kind in ("stt", "tts"):
