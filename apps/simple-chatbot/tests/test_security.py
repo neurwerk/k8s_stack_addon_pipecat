@@ -68,6 +68,8 @@ class SpeechSettingsTests(unittest.TestCase):
         for kind, field, invalid in (
             ("stt", "base_url", "https://worker.example.com/self-hosted/api/v1"),
             ("tts", "base_url", "https://gateway.example.com:8443/self-hosted/api/v1"),
+            ("stt", "base_url", "https://user@gateway.example.com/self-hosted/api/v1"),
+            ("tts", "base_url", "https://gateway.example.com/self-hosted/api/v1?"),
             (
                 "diarization",
                 "url",
@@ -79,9 +81,30 @@ class SpeechSettingsTests(unittest.TestCase):
                 "ws://gateway.example.com/self-hosted/api/v1/audio/diarization/stream",
             ),
             ("diarization", "url", "wss://gateway.example.com/v1/diarization/stream"),
+            (
+                "diarization",
+                "url",
+                "wss://gateway.example.com/self-hosted/api/v1/audio/diarization/stream#",
+            ),
         ):
             with self.subTest(kind=kind, invalid=invalid), self.assertRaises(ValueError):
                 Settings.model_validate({**config, kind: {**config[kind], field: invalid}})
+
+    def test_gateway_native_endpoints_accept_equivalent_https_ports(self):
+        config = settings(Path("unused"), protected=True).model_dump()
+        for origin_port, endpoint_port in ((":443", ""), ("", ":443")):
+            with self.subTest(origin_port=origin_port, endpoint_port=endpoint_port):
+                config["gateway_origin"] = f"https://gateway.example.com{origin_port}/"
+                authority = f"GATEWAY.example.com{endpoint_port}"
+                for kind in ("stt", "tts"):
+                    config[kind].update(
+                        gateway=True, base_url=f"https://{authority}/self-hosted/api/v1/"
+                    )
+                config["diarization"] = dict(
+                    gateway=True,
+                    url=f"wss://{authority}/self-hosted/api/v1/audio/diarization/stream",
+                )
+                Settings.model_validate(config)
 
     def test_gateway_chat_override_must_share_the_caller_origin(self):
         config = settings(Path("unused"), protected=True).model_dump()

@@ -101,6 +101,8 @@ class DeploymentBehaviorTests(unittest.TestCase):
                 bot["anonymous"] = False
                 bot[kind][field] = url.replace("gateway.example.com", "worker.example.com")
                 self.render("app", values, error="requires the configured native")
+                bot[kind][field] = url.replace(":8443", ":443")
+                self.render("app", values, error="requires the configured native")
                 bot[kind][field] = url
                 for override in (
                     "https://worker.example.com:8443/openrouter/api/v1",
@@ -119,6 +121,22 @@ class DeploymentBehaviorTests(unittest.TestCase):
         bot["gatewayBaseUrl"] = "https://gateway.example.com:443/openrouter/api/v1/"
         bot["stt"].update(gateway=True, baseUrl="https://gateway.example.com/self-hosted/api/v1")
         self.render("app")
+
+    def test_gateway_native_endpoints_accept_equivalent_https_ports(self):
+        product = self.values["pipecat"]
+        bot = product["bots"][0]
+        for origin_port, endpoint_port in ((":443", ""), ("", ":443")):
+            with self.subTest(origin_port=origin_port, endpoint_port=endpoint_port):
+                product["gatewayOrigin"] = f"https://gateway.example.com{origin_port}/"
+                authority = f"GATEWAY.example.com{endpoint_port}"
+                for kind in ("stt", "tts"):
+                    bot[kind].update(
+                        gateway=True, baseUrl=f"https://{authority}/self-hosted/api/v1/"
+                    )
+                bot["diarization"] = dict(
+                    gateway=True, url=f"wss://{authority}/self-hosted/api/v1/audio/diarization/stream"
+                )
+                self.render("app")
 
     def test_disable_removes_only_selected_runtime_and_retains_shared_state(self):
         self.values["pipecat"]["scriptStorage"] = {
