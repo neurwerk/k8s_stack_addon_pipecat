@@ -69,6 +69,20 @@ class DeploymentBehaviorTests(unittest.TestCase):
             self.assertEqual(volume["items"], [{"key": reference["key"], "path": "value"}])
 
         assert_stt_credentials(worker)
+        for endpoint in (
+            "https://GATEWAY.example.com.:443/unrelated/v1",
+            "http://gateway.example.com:443/v1",
+        ):
+            with self.subTest(endpoint=endpoint):
+                stt["baseUrl"] = endpoint
+                self.render("app", error="Gateway STT forbids a direct-worker key")
+        stt["baseUrl"] = "https://gateway.example.com:0443/unrelated/v1"
+        self.render("app", error="Expected an unambiguous HTTPS URL authority")
+        stt["baseUrl"] = "http://worker.example.com:8000/v1"
+        product["gatewayOrigin"] = "https://gateway.example.com:0443"
+        self.render("app", error="Expected an unambiguous HTTPS URL authority")
+        product["gatewayOrigin"] = "https://gateway.example.com"
+        assert_stt_credentials(worker)
         stt.update(
             baseUrl="https://GATEWAY.example.com:443/self-hosted/api/v1/",
             model="self-hosted/stt-general",

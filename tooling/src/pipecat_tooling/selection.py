@@ -23,7 +23,8 @@ _DICTATION_PREFIX = "pipecat-stt-"
 _DICTATION_MODEL = "self-hosted/stt-general"
 _DICTATION_PERMISSIONS = ["llm:invoke", f"model:{_DICTATION_MODEL}:invoke"]
 _NATIVE_SPEECH_PATH = "/self-hosted/api/v1"
-_GATEWAY_AUTHORITY = re.compile(r"[A-Za-z0-9.-]+(?::[1-9][0-9]{0,4})?")
+_DNS_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+_GATEWAY_AUTHORITY = re.compile(rf"{_DNS_LABEL}(?:\.{_DNS_LABEL})*\.?(?::[1-9][0-9]{{0,4}})?")
 
 
 class SelectionError(ValueError):
@@ -235,17 +236,23 @@ def _secret_name(reference: object) -> object:
     return reference.get("name") if isinstance(reference, dict) else None
 
 
-def _native_gateway_authority(value: object, paths: tuple[str, ...]) -> str | None:
-    # Match the app chart's HTTPS authority grammar and default port.
-    if not isinstance(value, str) or not re.fullmatch(r"https://[^\x00-\x20\x7f\\?#]+", value):
-        return None
+def _speech_address(value: object, *, https_only: bool) -> tuple[str, str]:
+    # Match the chart: require a DNS authority and an unambiguous decimal port.
+    error = "Expected an unambiguous STT URL authority"
+    if not isinstance(value, str) or not re.fullmatch(r"https?://[^\x00-\x20\x7f\\?#]+", value):
+        raise SelectionError(error)
     try:
         url = urlsplit(value)
-        if url.path in paths and _GATEWAY_AUTHORITY.fullmatch(url.netloc):
-            return f"{url.hostname}:{url.port or 443}"
+        port = url.port
     except ValueError:
-        pass
-    return None
+        raise SelectionError(error) from None
+    if (
+        not _GATEWAY_AUTHORITY.fullmatch(url.netloc)
+        or not url.hostname
+        or (https_only and url.scheme != "https")
+    ):
+        raise SelectionError(error)
+    return f"{url.hostname.rstrip('.')}:{port or (443 if url.scheme == 'https' else 80)}", url.path
 
 
 def _validate_dictation_binding(
@@ -270,27 +277,27 @@ def _validate_dictation_binding(
     managed_key = _is_dictation_secret(_secret_name(ref))
     if not (selected or managed_key):
         return
-    origin = _native_gateway_authority(product.get("gatewayOrigin"), ("", "/"))
-    url = stt.get("baseUrl")
+    if not selected:
+        raise SelectionError("Managed STT requires the owning bot's key, gateway URL and model")
+    origin, origin_path = _speech_address(product.get("gatewayOrigin"), https_only=True)
+    if origin_path not in ("", "/"):
+        raise SelectionError("Expected an unambiguous HTTPS gateway origin")
+    if not stt:
+        return
+    gateway = stt.get("gateway") is True
+    endpoint, path = _speech_address(stt.get("baseUrl"), https_only=managed_key or gateway)
     if managed_key:
-        endpoint = _native_gateway_authority(url, (_NATIVE_SPEECH_PATH, _NATIVE_SPEECH_PATH + "/"))
         if (
-            not selected
-            or ref != {"name": f"{_DICTATION_PREFIX}{identity}-key", "key": "apiKey"}
-            or not origin
+            ref != {"name": f"{_DICTATION_PREFIX}{identity}-key", "key": "apiKey"}
             or origin != endpoint
+            or path.removesuffix("/") != _NATIVE_SPEECH_PATH
             or stt.get("model") != _DICTATION_MODEL
         ):
             raise SelectionError("Managed STT requires the owning bot's key, gateway URL and model")
-    elif ref and (
-        stt.get("gateway") is True
-        or (
-            isinstance(url, str)
-            and origin
-            and origin == _native_gateway_authority(url.rstrip("/"), (_NATIVE_SPEECH_PATH,))
-        )
-    ):
+    elif ref and (gateway or origin == endpoint):
         raise SelectionError("Gateway STT forbids a direct-worker key")
+    elif gateway and (origin != endpoint or path.removesuffix("/") != _NATIVE_SPEECH_PATH):
+        raise SelectionError("Gateway STT requires the configured native HTTPS endpoint")
 
 
 def _select_bot(

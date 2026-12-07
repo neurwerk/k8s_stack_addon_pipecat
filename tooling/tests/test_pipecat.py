@@ -171,11 +171,25 @@ def test_dictation_selection_binds_only_its_generated_stt_key() -> None:
     }
     assert select_pipecat(product).bots[1].speech == ("sttApiKey",)
 
-    bot["stt"].update(baseUrl=native_url, model="self-hosted/stt-general")
-    with pytest.raises(SelectionError, match="forbids a direct-worker key"):
+    for endpoint in (
+        native_url,
+        "https://GATEWAY.example.com./unrelated/v1",
+        "http://gateway.example.com:443/v1",
+    ):
+        bot["stt"]["baseUrl"] = endpoint
+        with pytest.raises(SelectionError, match="forbids a direct-worker key"):
+            select_pipecat(product)
+    bot["stt"]["baseUrl"] = "https://gateway.example.com:0443/unrelated/v1"
+    with pytest.raises(SelectionError, match="unambiguous STT URL authority"):
         select_pipecat(product)
+    bot["stt"]["baseUrl"] = "http://worker.example.com:8000/v1"
+    product["gatewayOrigin"] = "https://gateway.example.com:0443"
+    with pytest.raises(SelectionError, match="unambiguous STT URL authority"):
+        select_pipecat(product)
+    product["gatewayOrigin"] = "https://gateway.example.com"
+    assert select_pipecat(product).bots[1].speech == ("sttApiKey",)
 
-    bot["stt"]["secretRef"] = caller
+    bot["stt"].update(baseUrl=native_url, model="self-hosted/stt-general", secretRef=caller)
     for gateway in (False, True):
         bot["stt"]["gateway"] = gateway
         assert select_pipecat(product).bots[1].speech == ()
