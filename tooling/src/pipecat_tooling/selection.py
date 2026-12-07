@@ -18,6 +18,7 @@ _MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,127}")
 _PROVIDER_GRANT = re.compile(r"provider:[a-z0-9][a-z0-9-]{0,47}:global-use")
 _BRIDGE = "auth-keycloak-api-key-bridge"
 _RESERVED_IDS = {"turn", "product-values", "channel-controller", "channel-config"}
+_DICTATION_PERMISSIONS = ["llm:invoke", "model:self-hosted/stt-general:invoke"]
 
 
 class SelectionError(ValueError):
@@ -52,6 +53,7 @@ class PipecatSelection:
     turn: bool
     bots: tuple[PipecatBot, ...]
     managed: bool
+    stt_dictation: frozenset[str] = frozenset()
 
 
 def select_pipecat_values(client_values: object, product_values: object) -> PipecatSelection:
@@ -96,6 +98,7 @@ def validate_selection(addon: Addon, selection: Selection, product: object) -> N
             "stt": "sttApiKey" in bot.speech,
             "tts": "ttsApiKey" in bot.speech,
             "diarization": "diarizationApiKey" in bot.speech,
+            "stt-dictation": bot.id in domain.stt_dictation,
         }:
             raise SelectionError("Pipecat bot features differ from product settings")
     expand_setup(addon, selected)
@@ -116,6 +119,7 @@ def select_pipecat(product: object) -> PipecatSelection:
     rows = product.get("bots", [])
     if not isinstance(rows, list) or len(rows) > 32:
         raise SelectionError("Invalid Pipecat bot catalog")
+    dictation = _dictation_bots(product, managed)
     identities: set[str] = set()
     slugs: set[str] = set()
     bots: list[PipecatBot] = []
@@ -141,22 +145,19 @@ def select_pipecat(product: object) -> PipecatSelection:
         identities.add(identity)
         slugs.add(slug)
         anonymous = row["anonymous"]
-        bot = _select_bot(row, identity, anonymous, managed)
-        if bot.gateway:
+        stt_dictation = identity in dictation
+        bot = _select_bot(row, identity, anonymous, managed, stt_dictation)
+        if bot.gateway or stt_dictation:
             approval = _settings(_settings(product, "machineIdentityApprovals"), identity)
-            approved_permissions = approval.get("gatewayPermissions")
-            if (
-                set(approval) != {"clientId", "realmRoles", "gatewayPermissions", "audiences"}
-                or approval.get("clientId") != f"pipecat-bot-{identity}"
-                or approval.get("realmRoles") != []
-                or approval.get("audiences") != ["agentgateway"]
-                or not isinstance(approved_permissions, list)
-                or not all(isinstance(value, str) for value in approved_permissions)
-                or sorted(approved_permissions)
-                != sorted(cast(list[str], row["gatewayPermissions"]))
-            ):
-                raise SelectionError("Pipecat machine requires explicit matching client approval")
+            if stt_dictation:
+                _validate_approval(approval, f"pipecat-stt-{identity}", _DICTATION_PERMISSIONS)
+            else:
+                _validate_approval(
+                    approval, f"pipecat-bot-{identity}", cast(list[str], row["gatewayPermissions"])
+                )
         bots.append(bot)
+    if not dictation <= identities:
+        raise SelectionError("Managed STT dictation must select an existing protected bot")
     oidc = _settings(product, "oidc")
     oidc_enabled = _enabled(oidc, bool(rows))
     if rows and not oidc_enabled:
@@ -179,13 +180,42 @@ def select_pipecat(product: object) -> PipecatSelection:
         and turn.get("secretName", "pipecat-turn-secret") != "pipecat-turn-secret"
     ):
         raise SelectionError("Managed Pipecat TURN requires the reviewed Secret reference")
-    return PipecatSelection(oidc_enabled, turn_enabled, tuple(bots), managed)
+    return PipecatSelection(oidc_enabled, turn_enabled, tuple(bots), managed, dictation)
+
+
+def _dictation_bots(product: dict[str, object], managed: bool) -> frozenset[str]:
+    selected = product.get("sttDictation", [])
+    if (
+        not isinstance(selected, list)
+        or len(selected) > 32
+        or not all(isinstance(bot, str) and _ID.fullmatch(bot) for bot in selected)
+        or len(selected) != len(set(selected))
+        or (selected and not managed)
+    ):
+        raise SelectionError("Invalid managed STT dictation selection")
+    return frozenset(selected)
+
+
+def _validate_approval(approval: dict[str, object], client_id: str, permissions: list[str]) -> None:
+    approved_permissions = approval.get("gatewayPermissions")
+    if (
+        set(approval) != {"clientId", "realmRoles", "gatewayPermissions", "audiences"}
+        or approval.get("clientId") != client_id
+        or approval.get("realmRoles") != []
+        or approval.get("audiences") != ["agentgateway"]
+        or not isinstance(approved_permissions, list)
+        or not all(isinstance(value, str) for value in approved_permissions)
+        or sorted(approved_permissions) != sorted(permissions)
+    ):
+        raise SelectionError("Pipecat machine requires explicit matching client approval")
 
 
 def _select_bot(
-    row: dict[str, object], identity: str, anonymous: bool, managed: bool
+    row: dict[str, object], identity: str, anonymous: bool, managed: bool, stt_dictation: bool
 ) -> PipecatBot:
     name = f"pipecat-bot-{identity}"
+    if stt_dictation and anonymous:
+        raise SelectionError("Managed STT dictation requires a protected bot")
     if not anonymous and "gatewaySecretRef" in row:
         raise SelectionError("Protected Pipecat bots cannot select a gateway key")
     gateway = (

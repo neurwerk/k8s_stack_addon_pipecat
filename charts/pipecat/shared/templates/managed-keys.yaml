@@ -1,8 +1,14 @@
 {{- if and .Values.pipecat.enabled .Values.managedKeysOnly .Values.registrationOnly }}
 {{- range .Values.pipecat.bots }}
-{{- if eq (include "pipecat.managedBot" (dict "product" $.Values.pipecat "bot" .)) "true" }}
+{{- $dictation := has .id ($.Values.pipecat.sttDictation | default list) }}
+{{- if and $dictation (or .anonymous (not $.Values.pipecat.secretSync.enabled)) }}{{ fail "Managed STT dictation requires a protected bot and secret delivery" }}{{ end }}
+{{- if or $dictation (eq (include "pipecat.managedBot" (dict "product" $.Values.pipecat "bot" .)) "true") }}
 {{- $name := printf "pipecat-bot-%s" .id }}
-{{- if not (and (has "llm:invoke" .gatewayPermissions) (has (printf "model:%s:invoke" .modelId) .gatewayPermissions)) }}{{ fail "Anonymous managed keys require llm and canonical model invocation grants" }}{{ end }}
+{{- $roles := .gatewayPermissions }}
+{{- if $dictation }}
+{{- $name = printf "pipecat-stt-%s" .id }}
+{{- $roles = list "llm:invoke" "model:self-hosted/stt-general:invoke" }}
+{{- else if not (and (has "llm:invoke" $roles) (has (printf "model:%s:invoke" .modelId) $roles)) }}{{ fail "Anonymous managed keys require llm and canonical model invocation grants" }}{{ end }}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -11,7 +17,7 @@ metadata:
   namespace: {{ $.Release.Namespace }}
   labels: {reconcile.fluxcd.io/watch: Enabled}
 data:
-  grant.json: {{ dict "version" 2 "id" $name "name" $name "principal" (dict "kind" "service_account" "client_id" $name) "permissions" .gatewayPermissions | toJson | quote }}
+  grant.json: {{ dict "version" 2 "id" $name "name" $name "principal" (dict "kind" "service_account" "client_id" $name) "permissions" $roles | toJson | quote }}
 {{- end }}
 {{- end }}
 {{- end }}

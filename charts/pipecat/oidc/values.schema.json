@@ -6,6 +6,7 @@
       "type": "object",
       "properties": {
         "enabled": {"type": "boolean"},
+        "sttDictation": {"type": "array", "uniqueItems": true, "maxItems": 32, "items": {"type": "string", "pattern": "^[a-z](?:[a-z0-9-]{0,38}[a-z0-9])?$"}},
         "hostname": {"type": "string"},
         "machineIdentity": {"type": "object", "additionalProperties": false, "properties": {
           "image": {"type": "string", "pattern": "^$|^[^ ]+:[^ @]+@sha256:[a-f0-9]{64}$"},
@@ -21,7 +22,7 @@
         }, "additionalProperties": false},
         "bots": {"type": "array", "items": {"type": "object", "required": ["id", "anonymous"],
           "allOf": [{"properties": {"enabled": {"type": "boolean", "default": true}}}],
-          "properties": {"id": {"type": "string", "pattern": "^[a-z](?:[a-z0-9-]{0,38}[a-z0-9])?$", "not": {"enum": ["turn", "product-values"]}}, "urlSlug": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$"}, "anonymous": {"type": "boolean"}, "sessionsEnabled": {"type": "boolean"}, "gatewayPermissions": {"type": "array", "uniqueItems": true, "items": {"type": "string"}}}}},
+           "properties": {"id": {"type": "string", "pattern": "^[a-z](?:[a-z0-9-]{0,38}[a-z0-9])?$", "not": {"enum": ["turn", "product-values"]}}, "urlSlug": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$"}, "anonymous": {"type": "boolean"}, "sessionsEnabled": {"type": "boolean"}, "gatewayPermissions": {"type": "array", "uniqueItems": true, "items": {"type": "string"}}}}},
         "oidc": {"type": "object", "properties": {
           "enabled": {"type": "boolean"},
           "secretName": {"type": "string", "minLength": 1},
