@@ -4,8 +4,7 @@ metadata:
   name: pipecat
 spec:
   version: 0.2.11
-  # Installable after the matching Pipecat Tooling 0.2.6 image is verified and pinned.
-  status: staged
+  status: ready
   sourceName: pipecat-addon
   configurationKey: pipecat
   prerequisites:
@@ -57,7 +56,7 @@ spec:
   artifacts:
     - id: tooling
       role: product
-      image: ghcr.io/neurwerk/k8s-stack-addon-pipecat-tooling:0.2.5@sha256:151c359d8f178bf5a8856ca5dbc507190a4a4370200ea7a70e15a7657824ef76
+      image: ghcr.io/neurwerk/k8s-stack-addon-pipecat-tooling:0.2.6@sha256:44655f249c6bb0a33f06f3151129d4526e3322b4c80838b2c64697d122b89c68
     - id: runtime
       role: native
       image: ghcr.io/neurwerk/k8s-stack-addon-pipecat:0.2.4@sha256:5decf00317569238110e88a52d62addd702cf2950671ccd82cff4ab0cb042093

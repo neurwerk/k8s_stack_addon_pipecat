@@ -18,7 +18,7 @@ pipecat:
   # For Rook's reader Secret use AccessKey/SecretKey directly; no credential copy.
   bots: []
   channels:
-    image: ghcr.io/neurwerk/k8s-stack-addon-pipecat-tooling:0.2.5@sha256:151c359d8f178bf5a8856ca5dbc507190a4a4370200ea7a70e15a7657824ef76
+    image: ghcr.io/neurwerk/k8s-stack-addon-pipecat-tooling:0.2.6@sha256:44655f249c6bb0a33f06f3151129d4526e3322b4c80838b2c64697d122b89c68
     intervalSeconds: 30
     resources:
       requests: {cpu: 25m, memory: 128Mi}
