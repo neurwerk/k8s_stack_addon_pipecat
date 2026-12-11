@@ -13,6 +13,19 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check runtime image inputs
+        id: runtime
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          build=true
+          if git diff --quiet "$BASE_SHA" HEAD -- Dockerfile Dockerfile.dockerignore .dockerignore \
+              pyproject.toml uv.lock src LICENSE LICENSES .github/workflows/check.yaml; then
+            build=false
+          fi
+          echo "build=$build" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
           repository: neurwerk/k8s_stack_base
@@ -30,7 +43,9 @@ jobs:
           if-no-files-found: error
           retention-days: 3
       - uses: docker/setup-buildx-action@v3
+        if: steps.runtime.outputs.build == 'true'
       - uses: docker/build-push-action@v6
+        if: steps.runtime.outputs.build == 'true'
         with:
           context: .
           push: false
